@@ -151,9 +151,15 @@ class PaymentsMigrationProfileTest extends TestCase
                 $process->start();
                 $processes[] = $process;
             }
-            foreach ($processes as $process) {
-                self::assertTrue($process->waitUntil(fn (string $type, string $output): bool => str_contains($output, "READY\n")));
-            }
+            $deadline = microtime(true) + 5;
+            do {
+                $ready = count(array_filter($processes, fn (Process $process) => str_contains($process->getOutput(), "READY\n")));
+                if ($ready === 2) {
+                    break;
+                }
+                usleep(1000);
+            } while (microtime(true) < $deadline);
+            self::assertSame(2, $ready);
             touch($barrier);
 
             $results = [];
