@@ -137,6 +137,17 @@ try {
     check($instruments['default']->id === $instruments['instrument']->id && $instruments['all']->count() === 1, 'Canonical setup and explicit local default did not converge.');
     $done('payments-setup.php');
     $done('payments-instruments.php');
+    $payments = Payments::for($owner);
+    $handoff = $payments->customerClientSecret();
+    check($handoff->expose()['client_secret'] === 'SYNTHETIC-CUSTOMER-HANDOFF' && $handoff->customerId === $customer->remote_id,
+        'Customer card setup used the wrong bootstrap or mapping.');
+    check(! str_contains(json_encode($handoff).print_r($handoff, true), 'SYNTHETIC-CUSTOMER-HANDOFF'), 'Customer bootstrap was visible in default diagnostics.');
+    $http->methods['mtd-standalone'] = [...$http->methods['mtd-payments'], 'id' => 'mtd-standalone'];
+    $http->consents['cst-standalone'] = ['id' => 'cst-standalone', 'customer_id' => $customer->remote_id, 'status' => 'VERIFIED',
+        'next_triggered_by' => 'customer', 'payment_method' => ['id' => 'mtd-standalone', 'type' => 'card'], 'updated_at' => $http->time()];
+    $adopted = $payments->completeCardSetup('cst-standalone', 'mtd-standalone');
+    check($adopted->method_id === 'mtd-standalone' && $adopted->next_triggered_by === 'customer' && $http->writes() === $writes,
+        'Standalone setup failed to adopt the canonical card using only provider reads.');
     $intentRecipe = $recipe('payments-intent.php');
     $writes = $http->writes();
     try {
@@ -294,7 +305,7 @@ try {
             check(! str_contains((string) $stored, 'SYNTHETIC-PRIVATE'), 'A durable snapshot exposed browser secrets.');
         }
     }
-    $report['checks'] = ['cached_native_consumer', 'original_model_cashier_refund', 'prepared_configuration_repair', 'ephemeral_setup_and_intent_bootstrap', 'zero_no_charge', 'merchant_initiated_saved_card', 'customer_present_wallet_php_seams', 'refund_credit_note_review_handoff', 'synthetic_3ds_canonical_return', 'pending_capture_no_replay', 'partial_cumulative_capture_ledger', 'billing_hint_canonical_dedup', 'listener_redelivery', 'pending_partial_full_remaining_refund', 'accepted_settled_single_credit', 'signed_duplicate_reordered_receipt', 'blocked_new_key_and_explicit_creation_retry_preserve_original_identity'];
+    $report['checks'] = ['cached_native_consumer', 'original_model_cashier_refund', 'prepared_configuration_repair', 'ephemeral_setup_and_intent_bootstrap', 'standalone_card_setup', 'zero_no_charge', 'merchant_initiated_saved_card', 'customer_present_wallet_php_seams', 'refund_credit_note_review_handoff', 'synthetic_3ds_canonical_return', 'pending_capture_no_replay', 'partial_cumulative_capture_ledger', 'billing_hint_canonical_dedup', 'listener_redelivery', 'pending_partial_full_remaining_refund', 'accepted_settled_single_credit', 'signed_duplicate_reordered_receipt', 'blocked_new_key_and_explicit_creation_retry_preserve_original_identity'];
     $report['limitations'] = ['Synthetic transport only; no account, browser, wallet, 3DS, settlement, target deployment or accounting policy qualification.', 'Billing hint is synthetic; exact installed Billing transaction reads are qualified by the separate subscriptions track.', 'Application payable remains partially funded; canonical paid() is not an order-total assertion.'];
     file_put_contents($options['evidence'], json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)."\n");
     echo json_encode(['status' => 'passed', 'recipes' => count($report['recipes']), 'checks' => count($report['checks'])])."\n";

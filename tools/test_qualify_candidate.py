@@ -39,7 +39,7 @@ class ArchiveBoundaryTest(unittest.TestCase):
         manifest, metadata = qualifier.inspect_archive(self.archive, {"src/Service.php", "config/airwallex.php"})
         self.assertEqual(qualifier.digest(b"<?php"), manifest["src/Service.php"]["sha256"])
         repository = qualifier.package_repository(metadata, self.archive, "a" * 40)
-        self.assertEqual("0.4.1-RC1", repository["package"]["version"])
+        self.assertEqual("0.5.0-RC1", repository["package"]["version"])
         self.assertEqual("^0.1.3", repository["package"]["require"][qualifier.SDK])
         self.assertEqual("a" * 40, repository["package"]["dist"]["reference"])
         self.assertNotIn("scripts", repository["package"])
@@ -50,8 +50,8 @@ class ArchiveBoundaryTest(unittest.TestCase):
         self.metadata = {"name": qualifier.SDK, "require": {"php": ">=8.3 <8.6"}, "autoload": {"psr-4": {"Jojeringnax\\Airwallex\\": "src/"}}}
         self.make({"resources/contracts/payments.json": "{}"})
         manifest, metadata = qualifier.inspect_archive(self.archive, {"resources/contracts/payments.json"}, package_name=qualifier.SDK)
-        repository = qualifier.package_repository(metadata, self.archive, "b" * 40, version="0.1.4-dev")
-        self.assertEqual("0.1.4-dev", repository["package"]["version"])
+        repository = qualifier.package_repository(metadata, self.archive, "b" * 40, version="0.3.1-dev")
+        self.assertEqual("0.3.1-dev", repository["package"]["version"])
         self.assertEqual("b" * 40, repository["package"]["dist"]["reference"])
         self.assertEqual(self.archive.as_uri(), repository["package"]["dist"]["url"])
         self.assertIn("resources/contracts/payments.json", manifest)
@@ -65,7 +65,7 @@ class ArchiveBoundaryTest(unittest.TestCase):
             (Path("/read-only/sdk"), "a" * 40, "0.1.3"),
             (None, "a" * 40, None),
             (Path("/read-only/sdk"), None, None),
-            *[(None, None, version) for version in ["^0.1.3", "v0.1.3", "0.1.4-dev", "dev-main", "0.1", "01.1.2", "../sdk", ""]],
+            *[(None, None, version) for version in ["^0.1.3", "v0.1.3", "0.3.1-dev", "dev-main", "0.1", "01.1.2", "../sdk", ""]],
         ]:
             with self.subTest(repo=repo, candidate=candidate, version=version):
                 with self.assertRaises(ValueError):

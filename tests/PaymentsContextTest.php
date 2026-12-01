@@ -12,18 +12,24 @@ use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
+use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Payments;
 use Jojeringnax\AirwallexLaravel\Payments\Client;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
+use Jojeringnax\AirwallexLaravel\Payments\Models\MethodObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Payments\Operations;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
+use LogicException;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use RuntimeException;
+use Symfony\Component\VarDumper\Cloner\VarCloner;
+use Symfony\Component\VarDumper\Dumper\CliDumper;
 
 class PaymentsContextTest extends TestCase
 {
@@ -69,6 +75,91 @@ class PaymentsContextTest extends TestCase
         self::assertCount(4, $http->requests); // login, create, canonical, read-only repeat
         $this->expectException(ConflictException::class);
         $payments->createCustomer('customer-one', ['email' => 'different@example.test']);
+    }
+
+    public function test_customer_browser_credential_requires_enabled_mapping_and_explicit_disclosure(): void
+    {
+        $payments = Payments::for(PaymentsOwner::create(['id' => 'owner-one']));
+        $unmapped = Payments::for(PaymentsOwner::create(['id' => 'unmapped']));
+        $offboardDuringIssuance = false;
+        $http = $this->transport(function (RequestInterface $request) use ($payments, &$offboardDuringIssuance): ResponseInterface {
+            if ($request->getUri()->getPath() === '/api/v1/pa/customers/cus-one') {
+                return FakeHttpClient::json(['id' => 'cus-one', 'merchant_customer_id' => 'member-one']);
+            }
+            self::assertSame('/api/v1/pa/customers/cus-one/generate_client_secret', $request->getUri()->getPath());
+            if ($offboardDuringIssuance) {
+                $payments->offboard();
+            }
+
+            return FakeHttpClient::json(['client_secret' => 'synthetic-browser-only', 'expired_time' => '2030-01-01T00:00:00Z']);
+        });
+        $this->expectExceptionWhile(fn () => $unmapped->customerClientSecret(), ConflictException::class);
+        self::assertSame([], $http->requests);
+
+        $customer = $payments->linkCustomer('cus-one');
+        $storedCustomer = $customer->fresh()->getRawOriginal();
+        $credential = $payments->customerClientSecret();
+        self::assertSame('account-payments', $http->requests[0]->getHeaderLine('x-login-as'));
+        self::assertSame('GET', $http->requests[2]->getMethod());
+        self::assertSame('cus-one', $credential->customerId);
+        self::assertSame('synthetic-browser-only', $credential->expose()['client_secret']);
+        self::assertStringNotContainsString('synthetic-browser-only', json_encode($credential, JSON_THROW_ON_ERROR));
+        self::assertStringNotContainsString('synthetic-browser-only', (new CliDumper)->dump((new VarCloner)->cloneVar($credential), true));
+        $this->expectExceptionWhile(fn () => serialize($credential), LogicException::class);
+        self::assertSame($storedCustomer, $customer->fresh()->getRawOriginal());
+        self::assertSame(0, Operation::count());
+        self::assertSame(0, Instrument::count());
+
+        $offboardDuringIssuance = true;
+        $this->expectExceptionWhile(fn () => $payments->customerClientSecret(), ConflictException::class);
+        $this->expectExceptionWhile(fn () => $payments->customerClientSecret(), ConflictException::class);
+        self::assertCount(4, $http->requests);
+    }
+
+    public function test_card_setup_reads_exact_pair_and_rejects_foreign_or_unverified_results(): void
+    {
+        $owner = Payments::for(PaymentsOwner::create(['id' => 'owner-one']));
+        $other = Payments::for(PaymentsOwner::create(['id' => 'owner-two']));
+        $consent = ['id' => 'cst-one', 'customer_id' => 'cus-one', 'status' => 'REQUIRES_CUSTOMER_ACTION',
+            'next_triggered_by' => 'customer', 'updated_at' => '2026-12-01T00:00:00Z',
+            'payment_method' => ['id' => 'mtd-one', 'type' => 'card'], 'client_secret' => 'synthetic-consent-secret',
+            'metadata' => ['_laravel_setup_key' => 'synthetic-browser-only']];
+        $method = ['id' => 'mtd-one', 'customer_id' => 'cus-two', 'status' => 'CREATED', 'type' => 'card',
+            'updated_at' => '2026-12-01T00:00:00Z'];
+        $http = $this->transport(function (RequestInterface $request) use (&$consent, &$method): ResponseInterface {
+            return FakeHttpClient::json(match ($request->getUri()->getPath()) {
+                '/api/v1/pa/customers/cus-one' => ['id' => 'cus-one', 'merchant_customer_id' => 'member-one'],
+                '/api/v1/pa/customers/cus-two' => ['id' => 'cus-two', 'merchant_customer_id' => 'member-two'],
+                '/api/v1/pa/payment_consents/cst-one' => $consent,
+                '/api/v1/pa/payment_methods/mtd-one' => $method,
+                default => self::fail('Unexpected provider request.'),
+            });
+        });
+        $customer = $owner->linkCustomer('cus-one');
+        $other->linkCustomer('cus-two');
+
+        $this->expectExceptionWhile(fn () => $other->completeCardSetup('cst-one', 'mtd-one'), OwnershipException::class);
+        $this->expectExceptionWhile(fn () => $owner->completeCardSetup('cst-one', 'mtd-other'), EvidenceException::class);
+        $this->expectExceptionWhile(fn () => $owner->completeCardSetup('cst-one', 'mtd-one'), OwnershipException::class);
+        self::assertSame(0, MethodObservation::count());
+        $method['customer_id'] = 'cus-one';
+        $this->expectExceptionWhile(fn () => $owner->completeCardSetup('cst-one', 'mtd-one'), EvidenceException::class);
+        self::assertSame(0, Instrument::count());
+
+        $consent['status'] = 'VERIFIED';
+        $instrument = $owner->completeCardSetup('cst-one', 'mtd-one');
+        self::assertSame($customer->id, $instrument->customer_id);
+        self::assertSame('mtd-one', $instrument->method_id);
+        self::assertSame('customer', $instrument->next_triggered_by);
+        self::assertNull($instrument->getAttribute('correlation_key'));
+        self::assertStringNotContainsString('synthetic-consent-secret', json_encode($instrument->snapshot, JSON_THROW_ON_ERROR));
+        self::assertSame($instrument->id, $owner->completeCardSetup('cst-one', 'mtd-one')->id);
+        self::assertSame(1, Instrument::count());
+        self::assertSame(0, Operation::count());
+        self::assertSame(0, DB::table('airwallex_payment_instrument_defaults')->count());
+        foreach (array_slice($http->requests, 1) as $request) {
+            self::assertSame('GET', $request->getMethod());
+        }
     }
 
     public function test_timeout_retains_original_identity_and_blocks_another_creation_key(): void
@@ -195,6 +286,16 @@ class PaymentsContextTest extends TestCase
         self::assertSame('succeeded', $operation->fresh()->status);
         self::assertCount(1, Operation::all());
         self::assertCount(1, array_filter($http->requests, fn (RequestInterface $request) => $request->getMethod() === 'POST' && str_contains($request->getUri()->getPath(), '/pa/customers/create')));
+    }
+
+    private function expectExceptionWhile(Closure $action, string $exceptionClass): void
+    {
+        try {
+            $action();
+            self::fail('Expected the operation to be rejected.');
+        } catch (\Exception $exception) {
+            self::assertInstanceOf($exceptionClass, $exception);
+        }
     }
 
     private function transport(Closure $reply): object

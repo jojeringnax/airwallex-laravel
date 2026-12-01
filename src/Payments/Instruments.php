@@ -74,6 +74,16 @@ class Instruments
             throw new EvidenceException('Consent and Payment Method identifiers are required for saved card adoption.');
         }
 
+        return $this->observe($this->customer($customer, enabled: true), $consentId, allowLink: true, expectedMethodId: $paymentMethodId, requireMerchantAuthorization: true);
+    }
+
+    /** Adopt the verified pair produced by the browser for the mapped Customer. */
+    public function completeCardSetup(Customer $customer, string $consentId, string $paymentMethodId): Instrument
+    {
+        if (Proof::identifier($consentId) === null || Proof::identifier($paymentMethodId) === null) {
+            throw new EvidenceException('Consent and Payment Method identifiers are required for browser card setup.');
+        }
+
         return $this->observe($this->customer($customer, enabled: true), $consentId, allowLink: true, expectedMethodId: $paymentMethodId);
     }
 
@@ -348,7 +358,7 @@ class Instruments
         return $this->observe($customer, $id, operation: $operation, allowLink: $operation->kind === 'consent.create');
     }
 
-    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null): Instrument
+    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null, bool $requireMerchantAuthorization = false): Instrument
     {
         $this->context->assertModel($customer);
         $before = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
@@ -387,7 +397,7 @@ class Instruments
             throw new EvidenceException('Consent and Payment Method types disagree.');
         }
 
-        return DB::transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId): Instrument {
+        return DB::transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization): Instrument {
             $this->lockCustomer($customer, enabled: $expectedMethodId !== null);
             $current = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($current !== null && ($current->customer_id !== $customer->id || $before === null || $current->revision !== $before->revision)) {
@@ -412,13 +422,17 @@ class Instruments
             $instrument->forceFill(['status' => $remote['status'], 'method_id' => $methodId, 'method_status' => $method['status'] ?? null,
                 'method_type' => $method['type'] ?? ($remote['payment_method']['type'] ?? null),
                 'next_triggered_by' => $remote['next_triggered_by'] ?? null, 'merchant_trigger_reason' => $remote['merchant_trigger_reason'] ?? null,
-                'correlation_key' => $remote['metadata'][self::MARKER] ?? $instrument->getAttribute('correlation_key'),
+                'correlation_key' => $operation?->kind === 'consent.create'
+                    ? $operation->intent['metadata'][self::MARKER]
+                    : $instrument->getAttribute('correlation_key'),
                 'snapshot' => ['consent' => array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at'])),
                     'method' => $method === null ? null : ['id' => $methodId, 'customer_id' => $method['customer_id'], 'type' => $method['type'], 'status' => $method['status'], 'updated_at' => $method['updated_at'],
                         'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))]],
                 'revision' => ($current->revision ?? 0) + 1, 'synced_at' => now()->utc()]);
-            if ($expectedMethodId !== null) {
+            if ($requireMerchantAuthorization) {
                 $this->assertMerchantUsable($instrument, $method['updated_at'] ?? null);
+            } elseif ($expectedMethodId !== null) {
+                $this->assertUsable($instrument, $method['updated_at'] ?? null);
             }
             $instrument->save();
             if ($instrument->status !== 'VERIFIED' || $instrument->method_status !== 'CREATED' || $instrument->revoked_at !== null) {

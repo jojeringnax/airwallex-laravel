@@ -7,6 +7,7 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Jojeringnax\Airwallex\Resource\Payments\CustomerClientSecret;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
@@ -27,6 +28,22 @@ class Customers
     public function local(Model $billable): ?Customer
     {
         return Customer::query()->where($this->identity($billable))->first();
+    }
+
+    public function clientSecret(Customer $customer): CustomerClientSecret
+    {
+        $customer = $this->current($customer);
+        if ($customer->remote_id === null || $customer->disabled_at !== null) {
+            throw new ConflictException('An enabled, mapped Payments customer is required for browser card setup.');
+        }
+
+        $credential = app(Client::class)->sdk->payments()->customers()->generateClientSecret($customer->remote_id);
+        $current = $this->current($customer);
+        if ($current->disabled_at !== null || $current->remote_id !== $credential->customerId) {
+            throw new ConflictException('The Payments customer changed during browser card setup.');
+        }
+
+        return $credential;
     }
 
     public function create(Model $billable, string $key, array $profile = []): Customer
