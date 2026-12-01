@@ -8,6 +8,8 @@ Take a database backup and rehearse the upgrade on a disposable copy. Apply pend
 
 If you maintain a published config and use incoming deposits, add the [Global Account setting](docs/payments-webhooks.md#incoming-global-account-deposits) to your Payments configuration before rebuilding the cache.
 
+The provider-originated refund migration refuses rollback once a refund without a local operation has been recorded. Include that case in your recovery rehearsal if you use [provider refund discovery](docs/refunds.md#refunds-created-outside-the-package).
+
 New intent creation validates merchant order IDs before reserving them. Supply a stable ID of 1–64 UTF-8 characters. Preserve original operation IDs and request identities when servicing previous attempts. `recoverIntent($localOperationId)` can look up an intent after a lost create response using the stored merchant order. Review the [Payments workflow](docs/payments.md#payment-intents-and-exact-amounts) before handling an ambiguous result.
 
 Standalone Payments installations can select the [Payments-only migration profile](#payments-only-migration-profile). Existing Billing installations use the default profile.
