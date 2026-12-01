@@ -2,7 +2,7 @@
 
 ## 0.4.1
 
-The default `all` migration profile supports Billing and Payments together on Oracle MySQL 8.0.42. Existing Payments-only installations can enable Billing on the same database. Follow the [v0.4.0 upgrade steps](UPGRADING.md#upgrading-from-040).
+The default `all` migration profile supports Billing and Payments together on Oracle MySQL 8.0.42. Existing Payments-only installations can enable Billing on the same database. Follow the [upgrade from v0.4.0](UPGRADING.md#upgrading-from-040).
 
 ## 0.4.0
 
