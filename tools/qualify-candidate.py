@@ -20,7 +20,7 @@ import time
 import zipfile
 
 
-VERSION = "0.3.0-RC1"
+VERSION = "0.4.0-RC1"
 PACKAGE = "jojeringnax/airwallex-laravel"
 SDK = "jojeringnax/airwallex-php-sdk"
 # Official 2.11.2 PHAR, independently verified during foundation qualification.
@@ -48,7 +48,7 @@ def validate_sdk_selection(repo: Path | None, candidate: str | None, version: st
         if repo is not None or candidate is not None:
             raise ValueError("Select either a released SDK version or an exact development archive.")
         if re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version) is None:
-            raise ValueError("--sdk-version requires an exact stable version, for example 0.1.3.")
+            raise ValueError("--sdk-version requires an exact stable version, for example 0.2.0.")
 
 
 def inspect_archive(archive: Path, required: set[str], *, package_name: str = PACKAGE) -> tuple[dict, dict]:
@@ -359,8 +359,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, help="Optional evidence base; a new directory is created per run")
     parser.add_argument("--sdk-repo", type=Path, help="Read-only repository used to archive an unreleased exact SDK commit")
     parser.add_argument("--sdk-candidate", help="Exact SDK commit/ref; requires --sdk-repo and records tagged release qualification pending")
-    parser.add_argument("--sdk-version", help="Exact stable SDK version from Packagist, for example 0.1.3; leaves the package's distributed constraint unchanged")
-    parser.add_argument("--preserve-sdk-objects", action="store_true", help="Enable the optional SDK v0.1.3 object-preserving views in the isolated cached consumer configuration")
+    parser.add_argument("--sdk-version", help="Exact stable SDK version from Packagist, for example 0.2.0")
+    parser.add_argument("--preserve-sdk-objects", action="store_true", help="Enable SDK object-preserving views in the isolated cached consumer configuration")
     parser.add_argument("--track", choices=("baseline", "subscriptions", "payments", "all"), default="baseline", help="Installed recipe tracks; all requires both tracks in the same candidate")
     parser.add_argument("--archive-only", action="store_true", help="Verify archive/descriptor only; never reports consumer qualification passed")
     args = parser.parse_args()
