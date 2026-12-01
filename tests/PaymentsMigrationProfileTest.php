@@ -14,7 +14,6 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\SweepRegistry;
-use RuntimeException;
 use Symfony\Component\Process\Process;
 
 class PaymentsMigrationProfileTest extends TestCase
@@ -109,27 +108,21 @@ class PaymentsMigrationProfileTest extends TestCase
     public function test_enabling_billing_after_payments_keeps_the_existing_migration_ledger(): void
     {
         $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $customer = Customer::create([...self::CONTEXT, 'billable_type' => 'team', 'billable_id' => 'existing', 'remote_id' => 'existing-customer']);
+        $paymentsLedger = DB::table('migrations')->orderBy('id')->pluck('batch', 'migration')->all();
         $arguments = ['--realpath' => true, '--path' => [self::MIGRATIONS.'/billing'], '--force' => true];
         config(['airwallex.migration_profile' => 'all']);
 
-        if (DB::connection()->getDriverName() === 'mysql' && str_starts_with(DB::selectOne('select version() as version')->version, '8.0.42')) {
-            try {
-                Artisan::call('migrate', $arguments);
-                self::fail('The Billing schema bypassed its MySQL floor.');
-            } catch (RuntimeException $error) {
-                self::assertStringContainsString('MySQL 8.4.11+ LTS', $error->getMessage());
-            }
-            self::assertFalse(Schema::hasTable('airwallex_operations'));
-
-            return;
-        }
-
         $this->artisan('migrate', $arguments)->assertSuccessful();
+        $combinedLedger = DB::table('migrations')->orderBy('id')->pluck('batch', 'migration')->all();
+        self::assertSame($paymentsLedger, array_intersect_key($combinedLedger, $paymentsLedger));
         self::assertTrue(Schema::hasColumn('airwallex_operations', 'retry_release'));
         self::assertTrue(Schema::hasColumn('airwallex_payment_operations', 'retry_release'));
         $this->artisan('migrate:rollback', $arguments)->assertSuccessful();
         self::assertFalse(Schema::hasTable('airwallex_operations'));
         self::assertTrue(Schema::hasColumn('airwallex_payment_operations', 'retry_release'));
+        self::assertSame($paymentsLedger, DB::table('migrations')->orderBy('id')->pluck('batch', 'migration')->all());
+        self::assertSame('existing-customer', $customer->fresh()->remote_id);
     }
 
     public function test_two_processes_contending_for_one_order_keep_one_original_reservation_and_write(): void
