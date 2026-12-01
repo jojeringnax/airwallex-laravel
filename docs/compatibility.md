@@ -9,7 +9,7 @@ The launch policy accepted in [#10](https://github.com/jojeringnax/airwallex-lar
 | PHP | 64-bit 8.3, 8.4 and 8.5 (`>=8.3 <8.6`) |
 | Framework | Laravel 12.69+ (`^12.69`) and 13.30+ (`^13.30`); Testbench 10 and 11 respectively |
 | Database | SQLite >=3.43.2, MySQL >=8.4.11 <8.5 LTS, or MySQL 8.0.42. The same engines support both migration profiles and require foreign keys and exact case/Unicode/trailing-space identities. |
-| SDK | Packagist `jojeringnax/airwallex-php-sdk:^0.3.0`; floor v0.3.0 includes Customer client-secret issuance, merchant disputes, deposits, settlement and payout reads, Billing operations and object-preserving views |
+| SDK | Packagist `jojeringnax/airwallex-php-sdk:^0.3.0`. The [v0.3.0 source](https://github.com/jojeringnax/airwallex-php-sdk/tree/5a164321fe9ffd8b9aaaae95bfb71268950b3fa1) includes Customer client-secret issuance, merchant disputes, deposits, settlement and payout reads, Billing operations and object-preserving views. |
 | HTTP / cache | Guzzle `^7.15.2`, PSR7 `^2.13` PSR-18/17; Laravel array/file cache via PSR-16 v3; no token or HTTP behavior duplicated |
 | Development / qualification | PHPUnit `^11.5.50`; Composer 2.11.2 with advisory blocking and locked-graph audit |
 | Queue | Laravel sync/database queues; database receipts remain recoverable after dispatch/worker failure |
