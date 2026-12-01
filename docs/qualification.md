@@ -28,7 +28,7 @@ Use this map to review the first-release capabilities against the exact candidat
 
 ## Matrix and artifacts
 
-The [compatibility policy](compatibility.md) defines the supported runtimes, backends and dependency graphs. The 36 default-profile cells run the package suite, style and static checks, dependency audit, artifact-boundary tests and exact-commit native-consumer installation and recipes. Each package suite exercises the queue and cache combinations. The MySQL 8.0.42 cells also run the Payments-only migration and runtime suite. Record the actual engine, framework, dependency and SDK versions from each cell.
+The [compatibility policy](compatibility.md) defines the supported runtimes, backends and dependency graphs. The 36 default-profile cells run the package suite, style and static checks, dependency audit, artifact-boundary tests and exact-commit native-consumer installation and recipes. Each package suite exercises the queue and cache combinations. Record the actual engine, framework, dependency and SDK versions from each cell.
 
 Actual two-process receiver/reservation, duplicate-command, execute-status and stale-generation tests and worker lease/restart/interleaving tests establish the named boundaries. The database-queue worker restarts are real Laravel worker invocations and scope resets in the test process; they are not an OS-process-kill or Redis/SQS qualification. Unqualified database engines, older SQLite, other cache/queue drivers and unsupported PHP/framework majors remain outside this first-release claim.
 

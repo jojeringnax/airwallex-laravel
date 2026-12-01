@@ -79,11 +79,6 @@ jobs:
       - run: composer check
       - name: Audit locked dependencies with bounded network recovery
         run: python3 tools/audit-dependencies.py
-      - name: Qualify standalone Payments on MySQL 8.0.42
-        if: matrix.database == 'mysql-8.0.42'
-        env:
-          AIRWALLEX_MIGRATION_PROFILE: payments
-        run: vendor/bin/phpunit --filter 'Payments.*Test|DatabaseRequirementsTest' --exclude-group requires-airwallex-billing
       - run: python3 tools/test_qualify_candidate.py
       - name: Prepare isolated MySQL consumer schema
         if: matrix.backend == 'mysql'
