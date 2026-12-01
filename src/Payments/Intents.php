@@ -29,8 +29,12 @@ class Intents
     {
         $customer = $this->confirmedCustomer($customer);
         $amount = Amount::canonical($amount, $currency);
-        if (Amount::units($amount, $currency) === '0' || $merchantOrderId === '' || strlen($merchantOrderId) > 255) {
-            throw new ConflictException('A positive payable and stable merchant order identity are required; handle zero totals in the application.');
+        if (Amount::units($amount, $currency) === '0') {
+            throw new ConflictException('A positive payable is required. Handle zero totals in the application.');
+        }
+        $orderIdLength = preg_match_all('/./us', $merchantOrderId);
+        if ($orderIdLength === false || $orderIdLength < 1 || $orderIdLength > 64) {
+            throw new ConflictException('A merchant order ID must contain 1 to 64 valid UTF-8 characters.');
         }
         $this->options($options, ['additional_info', 'descriptor', 'merchant_category_code', 'merchant_website_url', 'metadata', 'order', 'payment_method_options', 'return_url', 'risk_control_options']);
         $body = [...$options, 'amount' => $amount, 'currency' => $currency, 'merchant_order_id' => $merchantOrderId, 'customer_id' => $customer->remote_id];
