@@ -1,5 +1,11 @@
 # Installation and upgrades
 
+## Upgrading from 0.4.1
+
+Run `composer require jojeringnax/airwallex-laravel:^0.5.0 --with-all-dependencies`. Update any application-level SDK pin to allow `jojeringnax/airwallex-php-sdk:^0.3.0`. The API and webhook pin is `2026-08-21`. This upgrade requires no package migration.
+
+Applications can add [standalone browser card setup](docs/instruments.md#add-a-card-without-an-order-payment) to an existing Payments Customer. Authorize the billable before issuing its short-lived browser credential and again before completing setup.
+
 ## Upgrading from 0.4.0
 
 Run `composer require jojeringnax/airwallex-laravel:^0.4.1 --with-all-dependencies`. The [default migration profile](docs/compatibility.md) supports Billing and Payments together on MySQL 8.0.42.

@@ -40,7 +40,7 @@ Accepted policies [#10](https://github.com/jojeringnax/airwallex-laravel/issues/
 
 The [provider reference](provider-contracts.md#evidence-gaps-and-verification-actions) records fresh raw-schema extraction restrictions, missing native-token provenance, optional routing availability and other account facts. [Sandbox evidence](sandbox.md#current-evidence) records the limited Customer/catalogue observations and unresolved original Subscription outcome; deterministic synthetic fixtures do not establish activation, actual deliveries, timing, dunning, settlement, link regeneration or remote cleanup. Under the accepted evidence policy, tested guards plus that exact gap record satisfy the optional Sandbox contribution without a passing provider claim.
 
-The local `0.5.0-RC1` descriptor identifies an unpublished review archive. The [v0.4.1 tracker](https://github.com/jojeringnax/airwallex-laravel/issues/142) records the qualified commit, merge, published tag and public install verification.
+The local `0.5.0-RC1` descriptor identifies an unpublished review archive. [Standalone card setup #146](https://github.com/jojeringnax/airwallex-laravel/issues/146) records release qualification and publication.
 
 ## Full-provider adoption evidence
 
