@@ -87,6 +87,22 @@ class PersistenceTest extends TestCase
         }
     }
 
+    public function test_reapplying_shared_retry_migration_preserves_existing_billing_history(): void
+    {
+        $customer = Customer::create($this->identity('billing', 'billing'));
+        $operation = app(OperationManager::class)->prepare($customer, 'preserved-history', 'test', [], []);
+        $operation->forceFill(['retry_release' => ['outcome' => 'unknown']])->save();
+        $migration = require __DIR__.'/../database/migrations/shared/2026_11_13_000001_add_creation_retry_history.php';
+
+        config(['airwallex.migration_profile' => 'payments']);
+        $migration->down();
+        config(['airwallex.migration_profile' => 'all']);
+        $migration->up();
+
+        self::assertSame(['outcome' => 'unknown'], $operation->fresh()->retry_release);
+        self::assertTrue(Schema::hasColumn('airwallex_payment_intents', 'order_reservation'));
+    }
+
     public function test_mixed_keys_morph_maps_and_configured_models_are_preserved(): void
     {
         Relation::enforceMorphMap(['user' => LocalUser::class, 'team' => Team::class]);

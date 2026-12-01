@@ -11,7 +11,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        if (config('airwallex.migration_profile') !== 'payments') {
+        if (config('airwallex.migration_profile') !== 'payments' && ! Schema::hasColumn('airwallex_operations', 'retry_release')) {
             Schema::table('airwallex_operations', fn (Blueprint $table) => $table->longText('retry_release')->nullable());
         }
         Schema::table('airwallex_payment_operations', fn (Blueprint $table) => $table->longText('retry_release')->nullable());
