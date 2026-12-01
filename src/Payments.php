@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel;
 
 use Illuminate\Database\Eloquent\Model;
+use Jojeringnax\Airwallex\Resource\Payments\CustomerClientSecret;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
 use Jojeringnax\AirwallexLaravel\Payments\Customers;
+use Jojeringnax\AirwallexLaravel\Payments\Instruments;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Dispute;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Refund;
@@ -38,6 +41,16 @@ final readonly class Payments
     public function linkCustomer(string $remoteId): Customer
     {
         return app(Customers::class)->link($this->billable, $remoteId);
+    }
+
+    public function customerClientSecret(): CustomerClientSecret
+    {
+        return app(Customers::class)->clientSecret($this->requiredCustomer());
+    }
+
+    public function completeCardSetup(string $consentId, string $paymentMethodId): Instrument
+    {
+        return app(Instruments::class)->completeCardSetup($this->requiredCustomer(), $consentId, $paymentMethodId);
     }
 
     public function syncCustomer(string $actionKey, array $profile): Customer

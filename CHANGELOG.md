@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.5.0
+
+Add a card for an existing Payments Customer through [standalone browser setup](docs/instruments.md#add-a-card-without-an-order-payment). Laravel issues a short-lived credential for the authorized billable and verifies the returned Consent and Method in the same Payments account.
+
+This release requires `jojeringnax/airwallex-php-sdk:^0.3.0` and needs no package migration. Follow the [upgrade from v0.4.1](UPGRADING.md#upgrading-from-041).
+
 ## 0.4.1
 
 The default `all` migration profile supports Billing and Payments together on Oracle MySQL 8.0.42. Existing Payments-only installations can enable Billing on the same database. Follow the [upgrade from v0.4.0](UPGRADING.md#upgrading-from-040).

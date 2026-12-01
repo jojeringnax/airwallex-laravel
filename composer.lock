@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "95068d3ab8846accd45946ec44f97f05",
+    "content-hash": "4a56cead1168ed05cfea55c9d029c5a1",
     "packages": [
         {
             "name": "brick/math",
@@ -1076,16 +1076,16 @@
         },
         {
             "name": "jojeringnax/airwallex-php-sdk",
-            "version": "v0.2.0",
+            "version": "v0.3.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/jojeringnax/airwallex-php-sdk.git",
-                "reference": "67a1002072c9659442dcb2dec92f835b579c3bb0"
+                "reference": "5a164321fe9ffd8b9aaaae95bfb71268950b3fa1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/jojeringnax/airwallex-php-sdk/zipball/67a1002072c9659442dcb2dec92f835b579c3bb0",
-                "reference": "67a1002072c9659442dcb2dec92f835b579c3bb0",
+                "url": "https://api.github.com/repos/jojeringnax/airwallex-php-sdk/zipball/5a164321fe9ffd8b9aaaae95bfb71268950b3fa1",
+                "reference": "5a164321fe9ffd8b9aaaae95bfb71268950b3fa1",
                 "shasum": ""
             },
             "require": {
@@ -1124,8 +1124,8 @@
                 "issues": "https://github.com/jojeringnax/airwallex-php-sdk/issues",
                 "source": "https://github.com/jojeringnax/airwallex-php-sdk"
             },
-            "time": "2026-11-18T16:59:38+00:00",
-            "published-time": "2026-11-18T17:05:46+00:00"
+            "time": "2026-12-01T17:27:18+00:00",
+            "published-time": "2026-12-01T17:31:34+00:00"
         },
         {
             "name": "laravel/framework",

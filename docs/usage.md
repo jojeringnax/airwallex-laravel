@@ -4,13 +4,13 @@ For separately configured standalone merchant Payments, see [account-owned Payme
 
 Owned partial/full Payments refunds and their original-command recovery use the [refund workflow](refunds.md).
 
-Consent setup, explicit browser disclosure and saved-card defaults use the separate [instruments workflow](instruments.md); they do not automatically change Billing Sources.
+[Add a card without an order payment](instruments.md#add-a-card-without-an-order-payment) using the existing Payments Customer. The [instruments guide](instruments.md) also covers server-created Consents, saved-card defaults and Billing Source creation.
 
 Start here when installing the package or writing application billing code. [Scope](scope.md) owns eligibility and deferrals; [contracts](contracts.md) own signatures and stored identities; [operations](operations.md) owns webhooks, queues, recovery and offboarding. Accepted policies are recorded in [#10](https://github.com/jojeringnax/airwallex-laravel/issues/10), [#34](https://github.com/jojeringnax/airwallex-laravel/issues/34), [#39](https://github.com/jojeringnax/airwallex-laravel/issues/39) and [#40](https://github.com/jojeringnax/airwallex-laravel/issues/40) and remain subject to the documented compatibility policy.
 
 ## Install and configure
 
-Install v0.4.1 with `composer require jojeringnax/airwallex-laravel:^0.4.1 --with-all-dependencies` once the version is available on [Packagist](https://packagist.org/packages/jojeringnax/airwallex-laravel). Composer resolves the required released SDK `jojeringnax/airwallex-php-sdk:^0.2.0`. Use the [exact review candidate archive](release.md) for pre-publication qualification. Existing applications should follow the [upgrade guidance](../UPGRADING.md) and check [supported runtimes and databases](compatibility.md).
+Install v0.5.0 with `composer require jojeringnax/airwallex-laravel:^0.5.0 --with-all-dependencies`. Composer resolves SDK `jojeringnax/airwallex-php-sdk:^0.3.0`. Use the [exact review candidate archive](release.md) for pre-publication qualification. Existing applications should follow the [upgrade guidance](../UPGRADING.md) and check [supported runtimes and databases](compatibility.md).
 
 Laravel discovers the provider automatically. Publish configuration, configure external credentials, and migrate:
 

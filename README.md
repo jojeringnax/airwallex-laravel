@@ -1,6 +1,6 @@
 # Laravel Airwallex
 
-A Cashier-style Laravel Billing and Payments integration built on [airwallex-php-sdk](https://github.com/jojeringnax/airwallex-php-sdk). Targets Laravel 12/13 with SQLite and MySQL backends. See the [v0.4.1 release tracker](https://github.com/jojeringnax/airwallex-laravel/issues/142) for the candidate and publication checks.
+A Cashier-style Laravel Billing and Payments integration built on [airwallex-php-sdk](https://github.com/jojeringnax/airwallex-php-sdk). Targets Laravel 12/13 with SQLite and MySQL backends. See [standalone browser card setup](https://github.com/jojeringnax/airwallex-laravel/issues/146) for the v0.5.0 release evidence.
 
 - [Installation, billables and executable billing recipes](docs/usage.md)
 - [Accepted scope, access rules and full-provider adoption contract](docs/scope.md)

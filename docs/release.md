@@ -12,7 +12,7 @@ python3 tools/test_qualify_candidate.py
 python3 tools/qualify-candidate.py \
   --candidate FULL_40_CHARACTER_COMMIT \
   --composer /absolute/path/composer-2.11.2.phar \
-  --sdk-version 0.2.0 --track all \
+  --sdk-version 0.3.0 --track all \
   --laravel 13 --database sqlite --dependencies latest \
   --workspace build/qualification \
   --output build/candidates
@@ -24,7 +24,7 @@ Every run creates new private directories rather than overwriting existing work.
 
 The final JSON output names an `evidence-*/evidence.json` file. Its directory also contains `airwallex-laravel-FULL_COMMIT.zip`, `archive-manifest.json`, `package-repository.json`, `tooling-manifest.json`, `consumer-recipes.json`, `consumer.lock` and `dependency-versions.json`.
 
-Keep the emitted evidence JSON, archive, `archive-manifest.json`, `package-repository.json`, consumer lock and dependency versions together with the 36 default-profile CI bundles and locks. The provisional `0.4.1-RC1` descriptor identifies the local review archive. Use `--dependencies lowest` for the audited minimum graph and `--dependencies latest` for the current graph. CI runs both native-consumer resolutions for Laravel 12/13 and SQLite/MySQL on PHP 8.3, 8.4 and 8.5 at the exact PR head and retains their bundles alongside the development locks. A local passing consumer check does not replace that full matrix, backend journeys or independent reviews. Account-specific Sandbox journeys are supplemental to library release qualification: record unavailable/unexecuted cases explicitly; deterministic fixtures establish no provider account readiness or financial outcome.
+Keep the emitted evidence JSON, archive, `archive-manifest.json`, `package-repository.json`, consumer lock and dependency versions together with the 36 default-profile CI bundles and locks. The provisional `0.5.0-RC1` descriptor identifies the local review archive. Use `--dependencies lowest` for the audited minimum graph and `--dependencies latest` for the current graph. CI runs both native-consumer resolutions for Laravel 12/13 and SQLite/MySQL on PHP 8.3, 8.4 and 8.5 at the exact PR head and retains their bundles alongside the development locks. A local passing consumer check does not replace that full matrix, backend journeys or independent reviews. Account-specific Sandbox journeys are supplemental to library release qualification: record unavailable/unexecuted cases explicitly; deterministic fixtures establish no provider account readiness or financial outcome.
 
 For a MySQL native consumer, precreate a dedicated empty schema named `airwallex_test_consumer` (or another `airwallex_test_` suffix), then pass `--database mysql --laravel 12` or `13`. `AIRWALLEX_QUALIFY_MYSQL_DATABASE` selects that disposable schema; `AIRWALLEX_TEST_MYSQL_HOST`, `PORT`, `USER`, `PASSWORD` supply only its test connection (defaults 127.0.0.1:33079/root/empty). Use a separate schema from package tests. Qualification isolates these values from provider credentials and excludes the consumer environment file from artifacts. Reuse only a fresh empty schema, since migrations/recipes deliberately leave evidence in it.
 
@@ -34,7 +34,7 @@ The generated package descriptor contains the exact archive's local file URL, di
 
 ```sh
 composer config repositories.airwallex-candidate "$(cat /absolute/path/package-repository.json)"
-composer require jojeringnax/airwallex-laravel:0.4.1-RC1 --with-all-dependencies
+composer require jojeringnax/airwallex-laravel:0.5.0-RC1 --with-all-dependencies
 php artisan package:discover
 php artisan vendor:publish --tag=airwallex-config
 php artisan migrate
@@ -47,19 +47,19 @@ The final candidate's external evidence records its exact source/SDK revisions, 
 
 ## Adoption tracks and SDK selection
 
-All shipped features require the released SDK v0.2 minor line. Qualify the published v0.2.0 source through Packagist without a sibling repository:
+All shipped features require the released SDK v0.3 minor line. Qualify the published v0.3.0 source through Packagist without a sibling repository:
 
 ```sh
 python3 tools/qualify-candidate.py \
   --candidate FULL_PACKAGE_COMMIT \
   --composer /absolute/path/composer-2.11.2.phar \
-  --sdk-version 0.2.0 \
+  --sdk-version 0.3.0 \
   --track all --laravel 13 --database sqlite --dependencies latest
 ```
 
-The optional `--sdk-version` accepts one exact stable version and adds it only to the isolated consumer's requirements. The package's distributed `^0.2.0` constraint is preserved. Composer must satisfy both requirements; the tool verifies the resolved version and matching GitHub source/dist commit and records the public distribution provenance. CI uses `--sdk-version 0.2.0` across its lowest/latest adoption consumers. Applications must satisfy that baseline and qualify their own installed graph.
+The optional `--sdk-version` accepts one exact stable version and adds it only to the isolated consumer's requirements. The package's distributed `^0.3.0` constraint is preserved. Composer must satisfy both requirements; the tool verifies the resolved version and matching GitHub source/dist commit and records the public distribution provenance. CI uses `--sdk-version 0.3.0` across its lowest/latest adoption consumers. Applications must satisfy that baseline and qualify their own installed graph.
 
-For an unreleased SDK change, `--sdk-repo /absolute/read-only/sdk-repository --sdk-candidate FULL_REVIEWED_SDK_COMMIT` instead exports that exact Git commit into a ZIP with a visibly development `0.1.4-dev` descriptor. This mode records SDK hashes/manifests and compares installed SDK bytes; tagged-release qualification remains pending. It cannot be combined with `--sdk-version`.
+For an unreleased SDK change, `--sdk-repo /absolute/read-only/sdk-repository --sdk-candidate FULL_REVIEWED_SDK_COMMIT` instead exports that exact Git commit into a ZIP with a visibly development `0.3.1-dev` descriptor. This mode records SDK hashes/manifests and compares installed SDK bytes; tagged-release qualification remains pending. It cannot be combined with `--sdk-version`.
 
 `--track baseline` exercises the released recipe set. `subscriptions` adds the adoption subscription/accounting adapters and real optional Cashier fixture; `payments` adds its account-owned helper; `all` runs both against the same package/SDK/dependency graph. The driver requires the union of actually executed recipe names to match every shipped example. Current candidates ship both adoption tracks and require `--track all`. Partial tracks are valid only for an exact historical candidate whose complete shipped example set matches those tracks. An omitted or unsupported track cannot be reported as a passing complete candidate. Each helper is extracted from the same selected package commit; a local uncommitted helper cannot qualify another candidate. The optional Cashier/Testbench/PHPUnit dependencies exist only in that disposable development consumer.
 

@@ -105,6 +105,9 @@ final class PaymentsTransport implements ClientInterface
         if ($method !== 'GET') {
             throw new RuntimeException('Unexpected synthetic HTTP method.');
         }
+        if ($path === '/api/v1/pa/customers/cus-payments/generate_client_secret' && isset($this->customers['cus-payments'])) {
+            return $this->response(['client_secret' => 'SYNTHETIC-CUSTOMER-HANDOFF', 'expired_time' => '2130-01-01T00:00:00Z']);
+        }
         if (in_array($path, ['/api/v1/pa/payment_consents', '/api/v1/pa/payment_methods'], true)) {
             return $this->response(['items' => array_values(str_ends_with($path, 'payment_consents') ? $this->consents : $this->methods), 'has_more' => false]);
         }

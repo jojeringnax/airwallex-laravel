@@ -28,7 +28,7 @@ $usable = $instruments->verified($customer, $submittedConsentId); // Merchant/un
 
 Callbacks supply locators, never trusted success/status/customer/method claims. Completion verifies Consent/Method identity, customer, selected account client and any returned account/environment proof. Both require canonical timezone-bearing update versions; stale versions and equal-version eligibility contradictions fail closed. Method proof is retained independently across all Consents referencing it, so a rejected stale Consent cannot erase a freshly observed Method disable. Saved-card use requires Consent `VERIFIED`, Method `CREATED`, card linkage and no local revocation. `verified()` also requires `merchant`/`unscheduled`. Missing, failed, disabled, expired/unknown states cannot grant eligibility. Verification does not establish payment completion/settlement; no inferred local expiry clock replaces provider status.
 
-`all($customer)` explicitly adopts existing same-customer consents after collecting all filtered pages and canonically reading each Consent/Method. Duplicate IDs, foreign owners and incomplete pages fail the call. Browser completion alone cannot adopt an unknown setup. Non-card observations remain inspectable without invented saved-card eligibility.
+`all($customer)` explicitly adopts existing same-customer consents after collecting all filtered pages and canonically reading each Consent/Method. Duplicate IDs, foreign owners and incomplete pages fail the call. `Instruments::complete()` requires a known setup. Non-card observations remain inspectable without invented saved-card eligibility.
 
 `verify($customer, $key, $consentId, $methodId, $options)` accepts an owned tokenized card ID and optional `return_url`/`descriptor`, returning `BrowserSetup` with canonical status and an explicit response next action when present. Browser SDKs own card/device collection. `continueVerification($customer, $key, $consentId, $options)` accepts selected SDK `type`/`micro_deposit` continuation fields. `update($customer, $key, $consentId, $metadata)` retains reserved setup correlation metadata. `disable($customer, $key, $consentId)` revokes locally before attempting provider disable.
 
@@ -48,6 +48,47 @@ The installed [instrument recipe](../examples/payments-instruments.php) accepts 
 `billingSource($paymentsCustomer, $consentId, $authorizedBillingCustomer, $sourceId)` is an explicit read-only proof. Both mappings must represent the same billable/environment; canonical Source customer/collector and `external_id` must match the verified Payments account/card Method. Equal opaque Method IDs alone never bridge different collector accounts. It performs no source swap. The [Source API](https://www.airwallex.com/docs/api/billing/payment_sources) uses Method linkage and requires merchant/unscheduled authorization. Separate Billing source replacement remains an explicit action that may retry an invoice.
 
 Downstream work owns agreement text, callback authorization, wallet/domain setup, deployed client builds and instrument migration or recollection.
+
+## Add a card without an order payment
+
+For an existing Payments Customer, authorize the same persisted billable in both of your application endpoints. The bootstrap endpoint accepts no provider Customer ID from the browser. Serve it over HTTPS with your normal authentication and CSRF controls. Return only the explicitly disclosed credential with a no-store response.
+
+```php
+$payments = \Jojeringnax\AirwallexLaravel\Payments::for($authorizedBillable);
+
+return response()->json($payments->customerClientSecret()->expose())
+    ->header('Cache-Control', 'private, no-store');
+```
+
+In the browser, initialize Airwallex.js in the same environment as Laravel Payments and mount a Card Element. Once the shopper agrees to save the card, use the Customer credential in the page and submit just the resulting Consent and Method IDs to your authenticated completion endpoint. Keep the disclosed credential in memory and exclude the response body from logs and analytics. The `expired_time` field comes from Airwallex. Request a fresh credential if the browser handoff expires. [Airwallex.js Card Element](https://www.airwallex.com/docs/js/payments/card/)
+
+```js
+const result = await card.createPaymentConsent({
+    customer_id: bootstrap.customer_id,
+    client_secret: bootstrap.client_secret,
+    currency: 'USD',
+    next_triggered_by: 'customer',
+});
+
+const methodId = result.payment_method?.id;
+if (!result.payment_consent_id || !methodId) {
+    throw new Error('Airwallex did not return a Consent and Method.');
+}
+
+await completeCardSetup({
+    consent_id: result.payment_consent_id,
+    payment_method_id: methodId,
+});
+```
+
+The example selects shopper-initiated reuse. A merchant-initiated agreement requires separate explicit shopper authorization and the corresponding Airwallex agreement fields. Complete any customer action in Airwallex.js. Airwallex may return a provider-generated verification Intent even when the application supplies no order or Intent. [Airwallex.js Card Element](https://www.airwallex.com/docs/js/payments/card/#createpaymentconsentdata)
+
+```php
+$instrument = \Jojeringnax\AirwallexLaravel\Payments::for($authorizedBillable)
+    ->completeCardSetup($validated['consent_id'], $validated['payment_method_id']);
+```
+
+Validate both fields as required strings at the endpoint. Laravel reads the exact Consent and Method under the configured Payments account and mapped Customer. It accepts a linked `VERIFIED` Consent and a `CREATED` card Method, stores their sanitized Instrument, and preserves the existing default. Foreign ownership raises `OwnershipException`. A mismatched Method or unverified result raises `EvidenceException`; let the browser finish the provider action before trying completion again. The existing merchant charge and Billing Source checks still require canonical merchant-unscheduled authorization.
 
 ## Adopt cards from an Airwallex migration report
 
