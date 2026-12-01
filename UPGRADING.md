@@ -1,5 +1,11 @@
 # Installation and upgrades
 
+## Upgrading from 0.4.0
+
+Run `composer require jojeringnax/airwallex-laravel:^0.4.1 --with-all-dependencies`. The [default migration profile](docs/compatibility.md) supports Billing and Payments together on MySQL 8.0.42.
+
+To enable Billing in a Payments-only installation, set `AIRWALLEX_MIGRATION_PROFILE=all`, configure Billing, and rebuild cached configuration and routes before running `php artisan migrate`. The existing Billing migrations add the Billing schema while preserving the Payments tables, records, and migration history. Use the same application encryption key and review the [profile migration guidance](#payments-only-migration-profile) if the application has published migration copies.
+
 ## Upgrading from 0.3.0
 
 Select `jojeringnax/airwallex-laravel:^0.4` and update your application lock with dependencies. The release requires `jojeringnax/airwallex-php-sdk:^0.2.0`. Update any application-level SDK constraint or references to an older SDK source. The API and webhook versions remain `2026-08-21`.
@@ -70,7 +76,7 @@ Existing standalone `Billable` calls remain available. Models already using Cash
 
 Existing installations can keep `AIRWALLEX_MIGRATION_PROFILE=all` and run `php artisan migrate`. The package reorganizes migration directories while retaining the recorded migration names. The database and application encryption key continue to hold the existing Payments and Billing state.
 
-Select the [Payments-only profile](docs/payments.md#payments-only-migrations) before first migration when standalone Payments is the complete deployment. When moving a previously combined installation to this profile, retain its existing Billing tables and migration ledger. Use the profile that created the batch when rolling back package migrations. To add Billing to a Payments-only installation, choose a [database qualified for Billing](docs/compatibility.md), configure `all`, rebuild configuration and routes, and run migrations. Billing creates its tables and retry-history column while retaining the Payments schema and records.
+Select the [Payments-only profile](docs/payments.md#payments-only-migrations) before first migration when standalone Payments is the complete deployment. When moving a previously combined installation to this profile, retain its existing Billing tables and migration ledger. Use the profile that created the batch when rolling back package migrations. To add Billing on the same supported database, configure `all`, rebuild configuration and routes, and run migrations. Billing creates its tables and retry-history column while retaining the Payments schema and records. See [database compatibility](docs/compatibility.md).
 
 Laravel also runs migrations copied into the application's own migration paths. If you previously published the complete set and are choosing Payments-only, remove or move the copied Billing files out of those paths and compare your copied shared and Payments files to the current package versions before migrating. Preserve any application-specific customizations and the database migration records. Publishing the `airwallex-migrations` tag under the selected profile copies its active migrations by their original basenames. Prefer the package's automatically discovered migrations when your application has no custom migration copies.
 

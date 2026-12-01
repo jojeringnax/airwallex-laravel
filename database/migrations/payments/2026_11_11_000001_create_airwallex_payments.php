@@ -12,7 +12,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        DatabaseRequirements::check(config('airwallex.migration_profile') === 'payments');
+        DatabaseRequirements::check();
         Schema::create('airwallex_payment_customers', function (Blueprint $table): void {
             $this->context($table);
             $table->string('billable_type');
