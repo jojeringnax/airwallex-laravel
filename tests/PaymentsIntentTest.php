@@ -24,6 +24,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\MethodObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Observation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Payments\Operations;
+use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
 use PHPUnit\Framework\Attributes\DataProvider;
@@ -43,6 +44,8 @@ class PaymentsIntentTest extends TestCase
     private array $attempts = [];
 
     private array $requests = [];
+
+    private array $intentListPages = [];
 
     private ?Closure $afterWrite = null;
 
@@ -78,6 +81,12 @@ class PaymentsIntentTest extends TestCase
             }
             if ($request->getMethod() === 'GET' && $this->beforeRead !== null) {
                 ($this->beforeRead)();
+            }
+            if ($request->getMethod() === 'GET' && str_ends_with($path, '/pa/payment_intents')) {
+                parse_str($request->getUri()->getQuery(), $query);
+                self::assertArrayHasKey($query['page_num'], $this->intentListPages);
+
+                return FakeHttpClient::json($this->intentListPages[$query['page_num']]);
             }
             if (str_contains($path, '/payment_attempts/')) {
                 return FakeHttpClient::json($this->attempts[basename($path)]);
@@ -313,14 +322,7 @@ class PaymentsIntentTest extends TestCase
     #[DataProvider('lostResponseChoices')]
     public function test_timeout_retains_returned_or_operator_known_identity_without_mutation_replay(bool $retry): void
     {
-        $this->afterWrite = fn () => throw new RuntimeException('synthetic lost response');
-        try {
-            $this->payments->createIntent('create', 'order', '10', 'USD');
-            self::fail('Expected ambiguity.');
-        } catch (AmbiguousOperationException $exception) {
-            $operation = Operation::findOrFail($exception->operationId);
-        }
-        $this->afterWrite = null;
+        $operation = $this->loseCreationResponse();
         $writes = $this->writes();
         if ($retry) {
             try {
@@ -353,6 +355,135 @@ class PaymentsIntentTest extends TestCase
     public static function lostResponseChoices(): array
     {
         return [[false], [true]];
+    }
+
+    #[DataProvider('intentDiscoveryChoices')]
+    public function test_unknown_creation_recovers_a_single_intent_after_complete_order_lookup(bool $preserveObjects, bool $throughCommand): void
+    {
+        config(['airwallex.preserve_response_objects' => $preserveObjects]);
+        $operation = $this->loseCreationResponse();
+        $reserved = Intent::sole();
+        $this->intentListPages = [
+            ['items' => [['id' => 'intent-owned']], 'has_more' => $throughCommand],
+            ['items' => [], 'has_more' => false],
+        ];
+        $this->advance([]);
+
+        if ($throughCommand) {
+            $this->artisan('airwallex:payments-recover', ['--family' => 'operation', '--id' => $operation->id])->assertSuccessful();
+            $result = $reserved->refresh();
+        } else {
+            $result = $this->payments->recoverIntent($operation->id);
+        }
+
+        self::assertSame($reserved->id, $result->id);
+        self::assertSame('intent-owned', $result->remote_id);
+        self::assertSame('intent-owned', $operation->refresh()->remote_id);
+        self::assertSame('succeeded', $operation->status);
+        self::assertNull($operation->lock_key);
+        self::assertSame(1, Observation::count());
+        self::assertSame(1, $this->writes());
+        self::assertSame('account-payments', $this->requests[0]->getHeaderLine('x-login-as'));
+        $reads = $this->intentReads();
+        self::assertCount($throughCommand ? 3 : 2, $reads);
+        $retrieve = array_pop($reads);
+        self::assertSame('/api/v1/pa/payment_intents/intent-owned', $retrieve->getUri()->getPath());
+        foreach ($reads as $number => $read) {
+            self::assertSame('/api/v1/pa/payment_intents', $read->getUri()->getPath());
+            self::assertSame('2026-08-21', $read->getHeaderLine('x-api-version'));
+            self::assertFalse($read->hasHeader('x-on-behalf-of'));
+            parse_str($read->getUri()->getQuery(), $query);
+            self::assertSame(['merchant_order_id' => 'order', 'page_num' => (string) $number, 'page_size' => '2'], $query);
+        }
+        self::assertSame($result->id, $this->payments->recoverIntent($operation->id)->id);
+        self::assertSame(1, $this->writes());
+        self::assertSame(1, Observation::count());
+    }
+
+    public static function intentDiscoveryChoices(): array
+    {
+        return ['API with normal arrays' => [false, false], 'command with preserved objects' => [true, true]];
+    }
+
+    #[DataProvider('unprovenIntentDiscoveries')]
+    public function test_unknown_creation_keeps_its_hold_without_unique_canonical_proof(array $pages, array $canonicalChanges, int $readCount): void
+    {
+        $operation = $this->loseCreationResponse();
+        $this->intentListPages = $pages;
+        $this->advance($canonicalChanges);
+
+        try {
+            $this->payments->recoverIntent($operation->id);
+            self::fail('Unproven discovery attached a Payments intent.');
+        } catch (AmbiguousOperationException $exception) {
+            self::assertSame($operation->id, $exception->operationId);
+        }
+
+        self::assertSame('ambiguous', $operation->refresh()->status);
+        self::assertNotNull($operation->lock_key);
+        self::assertNull($operation->remote_id);
+        $reserved = Intent::sole();
+        self::assertSame('order', $reserved->order_reservation);
+        self::assertNull($reserved->remote_id);
+        self::assertSame(0, Observation::count());
+        self::assertSame(1, $this->writes());
+        self::assertCount($readCount, $this->intentReads());
+    }
+
+    public static function unprovenIntentDiscoveries(): array
+    {
+        $only = ['id' => 'intent-owned'];
+        $another = ['id' => 'another-intent'];
+        $single = [['items' => [$only], 'has_more' => false]];
+
+        return [
+            'no candidate' => [[['items' => [], 'has_more' => false]], [], 1],
+            'two on one page' => [[['items' => [$only, $another], 'has_more' => false]], [], 1],
+            'two across pages' => [[['items' => [$only], 'has_more' => true], ['items' => [$another], 'has_more' => false]], [], 2],
+            'repeated identity across pages' => [[['items' => [$only], 'has_more' => true], ['items' => [$only], 'has_more' => false]], [], 2],
+            'missing pagination proof' => [[['items' => [$only]]], [], 1],
+            'empty continuation' => [[['items' => [], 'has_more' => true]], [], 1],
+            'contradictory list order' => [[['items' => [[...$only, 'merchant_order_id' => 'other']], 'has_more' => false]], [], 1],
+            'contradictory list account' => [[['items' => [[...$only, 'connected_account_id' => 'other']], 'has_more' => false]], [], 1],
+            'canonical intent ID' => [$single, ['id' => 'another-intent'], 2],
+            'canonical request' => [$single, ['request_id' => 'other'], 2],
+            'canonical customer' => [$single, ['customer_id' => 'other'], 2],
+            'canonical order' => [$single, ['merchant_order_id' => 'other'], 2],
+            'canonical amount' => [$single, ['amount' => '10.01'], 2],
+            'canonical currency' => [$single, ['currency' => 'EUR'], 2],
+            'canonical account' => [$single, ['account_id' => 'other'], 2],
+        ];
+    }
+
+    public function test_order_discovery_cannot_attach_a_creation_superseded_during_retrieve(): void
+    {
+        $operation = $this->loseCreationResponse();
+        $this->intentListPages = [['items' => [['id' => 'intent-owned']], 'has_more' => false]];
+        $this->beforeRead = function () use ($operation): void {
+            if (str_ends_with(end($this->requests)->getUri()->getPath(), '/payment_intents/intent-owned')) {
+                $recoveryGuard = app(CommitGuard::class);
+                $this->app->instance(CommitGuard::class, new CommitGuard);
+                try {
+                    app(CreationRetries::class)->allowRetry($operation, 'consumer', 'explicit replacement during recovery');
+                } finally {
+                    $this->app->instance(CommitGuard::class, $recoveryGuard);
+                }
+            }
+        };
+
+        try {
+            $this->payments->recoverIntent($operation->id);
+            self::fail('Recovery attached an intent after the explicit retry release.');
+        } catch (AmbiguousOperationException $exception) {
+            self::assertSame('conflict', $exception->causeCategory);
+        }
+
+        self::assertSame('superseded', $operation->refresh()->status);
+        self::assertNull($operation->remote_id);
+        self::assertNull(Intent::sole()->remote_id);
+        self::assertNull(Intent::sole()->order_reservation);
+        self::assertSame('SUPERSEDED_UNKNOWN_CREATION', Observation::sole()->payload['status']);
+        self::assertSame(1, $this->writes());
     }
 
     public function test_zero_and_foreign_amount_owner_observations_never_create_financial_completion(): void
@@ -787,6 +918,28 @@ class PaymentsIntentTest extends TestCase
         $writes = $this->writes();
         self::assertSame($intent->id, $this->payments->confirmIntent($intent, 'legacy', 'consent-owned')->id);
         self::assertSame($writes, $this->writes());
+    }
+
+    private function loseCreationResponse(): Operation
+    {
+        $this->afterWrite = fn () => throw new RuntimeException('synthetic lost response');
+        try {
+            $this->payments->createIntent('create', 'order', '10', 'USD');
+            self::fail('Expected ambiguity.');
+        } catch (AmbiguousOperationException $exception) {
+            $operation = Operation::findOrFail($exception->operationId);
+        } finally {
+            $this->afterWrite = null;
+        }
+
+        return $operation;
+    }
+
+    /** @return list<RequestInterface> */
+    private function intentReads(): array
+    {
+        return array_values(array_filter($this->requests, fn (RequestInterface $request) => $request->getMethod() === 'GET'
+            && str_starts_with($request->getUri()->getPath(), '/api/v1/pa/payment_intents')));
     }
 
     private function writes(): int
