@@ -33,7 +33,7 @@ class SubscriptionFreePeriodTest extends TestCase
     {
         parent::setUp();
         Carbon::setTestNow('2026-11-10T12:00:00Z');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('local_teams', fn (Blueprint $table) => $table->string('id')->primary());
         $team = Team::create(['id' => 'team']);
         app(OperationManager::class)->reserveCustomer($team)->update(['remote_id' => 'customer-test']);

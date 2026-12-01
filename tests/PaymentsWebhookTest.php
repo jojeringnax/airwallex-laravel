@@ -66,7 +66,7 @@ class PaymentsWebhookTest extends TestCase
             'airwallex.payments.webhook.secret' => 'synthetic-payment-secret', 'airwallex.payments.webhook.queue_connection' => 'payment-proof', 'airwallex.payments.webhook.queue' => 'payment-receipts',
             'airwallex.payments.events.queue_connection' => 'payment-proof', 'airwallex.payments.events.queue' => 'payment-events']);
         DB::purge('testing');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('jobs', function (Blueprint $table): void {
             $table->bigIncrements('id');
             $table->string('queue')->index();

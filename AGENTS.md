@@ -8,6 +8,8 @@ For substantive implementation and documentation, obtain independent agent revie
 
 Use installed warrior-skills under `.agents/skills`: writing-for-agents for instructions, writing-docs for documentation, open-pr for PRs, create-issues for planning repairs/questions. If unavailable, consult [warrior-skills](https://github.com/jojeringnax/warrior-skills). These skills do not grant publication permission.
 
+Use [test-airwallex-laravel](.agents/skills/test-airwallex-laravel/SKILL.md) when choosing how to validate a change or working on package tests or CI.
+
 The release implementation request authorizes scoped codex/ branches, commits, pushes, PRs and issue/project maintenance. Material decisions follow its non-blocking question-issue policy: record evidence, alternatives, provisional choice, consequences and change cost, implement a viable assumption and leave the question open. Revisit comments at milestone checkpoints. Merging, default-branch pushes, shared force-pushes, tags, publication and production operations require separate authorization.
 
 Maintain a tested cumulative integration branch. Use focused stacked PRs with explicit bases. Awaiting-merge work remains open; distinguish validated implementation from delivery. Record resumable checkpoints in GitHub with branch/commit, active work, checks, findings, assumptions and next action.
