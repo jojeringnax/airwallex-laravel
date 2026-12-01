@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: package-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   checks:
     runs-on: ubuntu-24.04
@@ -22,12 +26,14 @@ jobs:
         dependencies: [lowest, latest]
     services:
       mysql:
-        image: mysql:8.4.11
+        image: ${{ matrix.database == 'mysql' && 'mysql:8.4.11' || '' }}
         env:
           MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
           MYSQL_DATABASE: airwallex_test
         ports: ['3306:3306']
+        # Repeated schema rebuilds only use disposable database files.
         options: >-
+          --tmpfs /var/lib/mysql:size=1g
           --health-cmd="mysqladmin ping --silent"
           --health-interval=5s
           --health-timeout=5s
