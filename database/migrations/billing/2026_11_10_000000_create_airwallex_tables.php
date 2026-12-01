@@ -12,19 +12,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        $driver = DB::connection()->getDriverName();
-        if ($driver === 'sqlite') {
-            if (version_compare(DB::selectOne('select sqlite_version() as version')->version, '3.43.2', '<') || (int) DB::selectOne('PRAGMA foreign_keys')->foreign_keys !== 1) {
-                throw new RuntimeException('Laravel Airwallex requires SQLite >=3.43.2 with foreign keys enabled.');
-            }
-        } elseif ($driver === 'mysql') {
-            $server = DB::selectOne('select version() as version, @@foreign_key_checks as foreign_keys, @@sql_mode as sql_mode, @@innodb_page_size as page_size, @@innodb_default_row_format as row_format');
-            if (! DatabaseRequirements::supportedMySqlVersion($server->version) || (int) $server->page_size !== 16384 || strtolower($server->row_format) !== 'dynamic' || (int) $server->foreign_keys !== 1 || ! preg_match('/(?:^|,)STRICT_(?:TRANS|ALL)_TABLES(?:,|$)/', $server->sql_mode)) {
-                throw new RuntimeException('Laravel Airwallex requires MySQL 8.4.11+ LTS with 16KiB pages, DYNAMIC rows, foreign keys and strict SQL mode enabled.');
-            }
-        } else {
-            throw new RuntimeException('Laravel Airwallex requires SQLite >=3.43.2 or MySQL 8.4 LTS.');
-        }
+        DatabaseRequirements::check();
         Schema::create('airwallex_customers', function (Blueprint $table): void {
             $this->storage($table);
             $table->ulid('id')->primary();

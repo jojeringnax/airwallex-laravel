@@ -5,6 +5,12 @@ The separately authorized [Payments sandbox journey](payments-sandbox.md) record
 
 Standalone Payments uses one explicitly configured merchant login account, independently of the Billing organization. Set `airwallex.payments.environment`, `account_id`, `client_id`, `api_key` and optional `cache_store`. Configuration is lazy and cacheable. The SDK receives `loginAccountId` and partitions token reuse by environment, credentials and account. Connected-account delegation is outside this launch profile. A replacement `Payments\Client` binding must retain the same immutable context.
 
+## Payments-only migrations
+
+Set `AIRWALLEX_MIGRATION_PROFILE=payments` before migrating an application that uses only standalone Payments. If you maintain a published config, add `'migration_profile' => env('AIRWALLEX_MIGRATION_PROFILE', 'all')` to `config/airwallex.php`. Rebuild cached configuration and routes when changing the profile, then run `php artisan migrate`. The profile loads the Payments tables and shared recovery sweep table, with the Payments webhook and recovery commands available independently of Billing configuration. See the [qualified database versions](compatibility.md) and [migration upgrade guidance](../UPGRADING.md#payments-only-migration-profile).
+
+Use the default `all` profile for managed Billing, including the Payments-to-Billing Source bridge.
+
 Authorize the persisted application model before creating this explicit entry point. It does not install an authentication guard or change Cashier methods:
 
 ```php

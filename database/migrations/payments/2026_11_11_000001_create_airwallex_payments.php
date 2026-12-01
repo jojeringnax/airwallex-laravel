@@ -6,12 +6,13 @@ use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Jojeringnax\AirwallexLaravel\Support\DatabaseRequirements;
 
 return new class extends Migration
 {
     public function up(): void
     {
-        // The preceding package migration enforces the qualified database profile.
+        DatabaseRequirements::check(config('airwallex.migration_profile') === 'payments');
         Schema::create('airwallex_payment_customers', function (Blueprint $table): void {
             $this->context($table);
             $table->string('billable_type');

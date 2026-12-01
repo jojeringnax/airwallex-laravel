@@ -52,6 +52,14 @@ Review published configuration, rebuild `config:cache`, restart workers and veri
 
 Existing standalone `Billable` calls remain available. Models already using Cashier should use `AirwallexBillable` for authorized Airwallex work and retain original-provider routes for historical renewals/refunds. Never derive Payments mappings from Billing, email or Stripe identifiers. Each application qualifies its own deployment and client integration. Account-specific Sandbox journeys are supplemental to library release qualification; fixtures establish no account activation, payment success or settlement.
 
+## Payments-only migration profile
+
+Existing installations can keep `AIRWALLEX_MIGRATION_PROFILE=all` and run `php artisan migrate`. The package reorganizes migration directories while retaining the recorded migration names. The database and application encryption key continue to hold the existing Payments and Billing state.
+
+Select the [Payments-only profile](docs/payments.md#payments-only-migrations) before first migration when standalone Payments is the complete deployment. When moving a previously combined installation to this profile, retain its existing Billing tables and migration ledger. To manage or roll back Billing migrations, return to `all` on a qualified database. To add Billing to a Payments-only installation, choose a [database qualified for Billing](docs/compatibility.md), configure `all`, rebuild configuration and routes, and run migrations. Billing creates its tables and retry-history column while retaining the Payments schema and records.
+
+Laravel also runs migrations copied into the application's own migration paths. If you previously published the complete set and are choosing Payments-only, remove or move the copied Billing files out of those paths and compare your copied shared and Payments files to the current package versions before migrating. Preserve any application-specific customizations and the database migration records. Publishing the `airwallex-migrations` tag under the selected profile copies its active migrations by their original basenames. Prefer the package's automatically discovered migrations when your application has no custom migration copies.
+
 ## Identity, rollback and uninstall
 
 Keep environment/organization/account, billable morph identity and remote parent/resource IDs stable. Credential rotation does not change mapping identity. Retain database backups and old encryption keys needed to decrypt history. Morph-map or custom-table changes require an application data/schema migration preserving unique/FK constraints, immutable fields and casts.

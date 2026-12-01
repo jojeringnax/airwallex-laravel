@@ -73,6 +73,6 @@
     },
     "suggest": {
         "ext-pdo_sqlite": "Required for SQLite databases (SQLite >=3.43.2).",
-        "ext-pdo_mysql": "Required for MySQL 8.4 LTS databases."
+        "ext-pdo_mysql": "Required for qualified MySQL 8.4 LTS and Payments-only 8.0.42 databases."
     }
 }
