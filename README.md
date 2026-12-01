@@ -1,6 +1,6 @@
 # Laravel Airwallex
 
-A Cashier-style Laravel Billing integration built on [airwallex-php-sdk](https://github.com/jojeringnax/airwallex-php-sdk). Targets Laravel 12/13 with SQLite and MySQL backends; [release readiness](https://github.com/jojeringnax/airwallex-laravel/issues/1) records the current checks.
+A Cashier-style Laravel Billing and Payments integration built on [airwallex-php-sdk](https://github.com/jojeringnax/airwallex-php-sdk). Targets Laravel 12/13 with SQLite and MySQL backends. See the [v0.4.0 release tracker](https://github.com/jojeringnax/airwallex-laravel/issues/137) for the candidate and publication checks.
 
 - [Installation, billables and executable billing recipes](docs/usage.md)
 - [Accepted scope, access rules and full-provider adoption contract](docs/scope.md)
@@ -12,6 +12,6 @@ A Cashier-style Laravel Billing integration built on [airwallex-php-sdk](https:/
 - [Versioned provider evidence and limitations](docs/provider-contracts.md)
 - [Guarded Sandbox journeys and bounded evidence](docs/sandbox.md)
 - [Release notes](CHANGELOG.md), [upgrade guidance](UPGRADING.md) and [security](SECURITY.md)
-- [Release tracker](https://github.com/jojeringnax/airwallex-laravel/issues/1) and [delivery project](https://github.com/users/jojeringnax/projects/3)
+- [First release tracker](https://github.com/jojeringnax/airwallex-laravel/issues/1) and [delivery project](https://github.com/users/jojeringnax/projects/3)
 
 [**Package on Packagist →**](https://packagist.org/packages/jojeringnax/airwallex-laravel) · [Update Packagist action](https://github.com/jojeringnax/airwallex-laravel/actions/workflows/packagist.yml) · [Release update instructions](docs/release.md#packagist-release-updates)
