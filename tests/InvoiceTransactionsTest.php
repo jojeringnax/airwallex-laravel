@@ -27,7 +27,7 @@ class InvoiceTransactionsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('local_teams', fn (Blueprint $table) => $table->string('id')->primary());
         $this->team = Team::create(['id' => 'team']);
         app(OperationManager::class)->reserveCustomer($this->team)->update(['remote_id' => 'customer-test']);

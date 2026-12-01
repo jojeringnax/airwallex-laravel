@@ -50,7 +50,7 @@ class PaymentsAccountObservationsTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('observation_owners', fn (Blueprint $table) => $table->string('id')->primary());
         $owner = ObservationOwner::create(['id' => 'one']);
         $this->payments = Payments::for($owner);

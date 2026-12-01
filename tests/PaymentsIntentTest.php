@@ -59,7 +59,7 @@ class PaymentsIntentTest extends TestCase
     {
         parent::setUp();
         config(['airwallex.payments.account_id' => 'account-payments', 'airwallex.payments.client_id' => 'payments-client', 'airwallex.payments.api_key' => 'payments-key']);
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('intent_owners', fn (Blueprint $table) => $table->string('id')->primary());
         $owner = IntentOwner::create(['id' => 'owner']);
         $this->payments = Payments::for($owner);

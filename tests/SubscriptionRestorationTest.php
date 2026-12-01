@@ -38,7 +38,7 @@ class SubscriptionRestorationTest extends TestCase
     {
         parent::setUp();
         Carbon::setTestNow('2026-11-10T12:00:00Z');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('local_teams', fn (Blueprint $table) => $table->string('id')->primary());
         $this->team = Team::create(['id' => 'team']);
         $this->customer = app(OperationManager::class)->reserveCustomer($this->team);

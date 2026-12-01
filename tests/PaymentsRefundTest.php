@@ -68,7 +68,7 @@ class PaymentsRefundTest extends TestCase
         parent::setUp();
         config(['airwallex.payments.account_id' => 'account-payments', 'airwallex.payments.client_id' => 'payments-client', 'airwallex.payments.api_key' => 'payments-key',
             'airwallex.payments.webhook.secret' => 'synthetic-refund-webhook-secret']);
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('refund_owners', fn (Blueprint $table) => $table->string('id')->primary());
         $owner = RefundOwner::create(['id' => 'owner']);
         $this->payments = Payments::for($owner);

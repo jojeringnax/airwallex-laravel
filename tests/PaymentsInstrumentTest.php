@@ -42,7 +42,7 @@ class PaymentsInstrumentTest extends TestCase
     {
         parent::setUp();
         config(['airwallex.payments.account_id' => 'account-payments', 'airwallex.payments.client_id' => 'payments-client', 'airwallex.payments.api_key' => 'payments-key']);
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         $this->customer = Customer::create([...app(Context::class)->attributes(), 'billable_type' => 'instrument_owner', 'billable_id' => 'one', 'remote_id' => 'cus-one', 'merchant_customer_id' => 'merchant-one', 'snapshot' => []]);
     }
 

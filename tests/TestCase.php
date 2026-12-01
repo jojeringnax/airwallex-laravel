@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Tests;
 
 use Illuminate\Foundation\Application;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\AirwallexServiceProvider;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
@@ -14,14 +15,68 @@ use Psr\Http\Client\ClientInterface;
 
 abstract class TestCase extends Orchestra
 {
+    /** @var array{testClass: class-string, connection: array, tables: list<string>}|null */
+    private static ?array $mysqlMigrationFixture = null;
+
     protected function setUp(): void
     {
         parent::setUp();
         if (getenv('AIRWALLEX_TEST_DATABASE') === 'mysql') {
-            Schema::dropAllTables();
+            $this->resetMySqlDatabase();
         }
         // A new worker scope must also remain unable to reach the network.
         $this->app->bind(ClientInterface::class, fn () => new FakeHttpClient);
+    }
+
+    /**
+     * Opt in from setUp before creating application fixture tables.
+     * Tests using this fixture must leave the package schema and migration ledger intact.
+     */
+    protected function migratePackageFixture(): void
+    {
+        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+
+        if (getenv('AIRWALLEX_TEST_DATABASE') === 'mysql' && self::$mysqlMigrationFixture === null) {
+            $connection = DB::connection();
+            self::$mysqlMigrationFixture = [
+                'testClass' => static::class,
+                'connection' => $connection->getConfig(),
+                'tables' => Schema::getTableListing($connection->getDatabaseName(), false),
+            ];
+        }
+    }
+
+    private function resetMySqlDatabase(): void
+    {
+        $connection = DB::connection();
+        $fixture = self::$mysqlMigrationFixture;
+        if ($fixture === null || $fixture['testClass'] !== static::class || $fixture['connection'] !== $connection->getConfig()) {
+            self::$mysqlMigrationFixture = null;
+            Schema::dropAllTables();
+
+            return;
+        }
+
+        $existingTables = Schema::getTableListing($connection->getDatabaseName(), false);
+        if (array_diff($fixture['tables'], $existingTables) !== []) {
+            self::$mysqlMigrationFixture = null;
+            Schema::dropAllTables();
+
+            return;
+        }
+
+        Schema::withoutForeignKeyConstraints(function () use ($connection, $fixture, $existingTables): void {
+            foreach (array_diff($existingTables, $fixture['tables']) as $table) {
+                Schema::drop($table);
+            }
+
+            // End the cleanup transaction before the test so real commits and OS workers work normally.
+            $connection->transaction(function () use ($connection, $fixture): void {
+                foreach (array_diff($fixture['tables'], ['migrations']) as $table) {
+                    $connection->table($table)->delete();
+                }
+            });
+        });
     }
 
     /** @param Application $app */

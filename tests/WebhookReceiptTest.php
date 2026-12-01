@@ -44,7 +44,7 @@ class WebhookReceiptTest extends TestCase
     {
         parent::setUp();
         Carbon::setTestNow('2026-11-10T12:00:00Z');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('receipt_commits', function (Blueprint $table): void {
             $table->string('receipt_id');
         });

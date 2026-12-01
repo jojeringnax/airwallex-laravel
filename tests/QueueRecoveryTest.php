@@ -57,7 +57,7 @@ class QueueRecoveryTest extends TestCase
             'airwallex.events.queue' => 'billing-events',
         ]);
         DB::purge('testing');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('jobs', function (Blueprint $table): void {
             $table->bigIncrements('id');
             $table->string('queue')->index();

@@ -35,7 +35,7 @@ class RecoveryCommandTest extends TestCase
     {
         parent::setUp();
         Carbon::setTestNow('2026-11-10T12:00:00Z');
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         Schema::create('local_teams', function (Blueprint $table): void {
             $table->string('id')->primary();
         });

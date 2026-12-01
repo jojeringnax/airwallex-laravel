@@ -29,7 +29,7 @@ class OperationTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
+        $this->migratePackageFixture();
         $this->customer = Customer::create(['environment' => 'sandbox', 'organization_id' => 'org-test', 'billable_type' => 'team', 'billable_id' => '1', 'remote_id' => 'customer']);
         $this->manager = app(OperationManager::class);
     }
