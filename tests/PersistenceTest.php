@@ -49,12 +49,25 @@ class PersistenceTest extends TestCase
 
     public function test_migrations_are_reversible(): void
     {
-        self::assertTrue(Schema::hasTable('airwallex_webhook_receipts'));
-        self::assertTrue(Schema::hasTable('airwallex_domain_events'));
+        $schema = DB::connection()->getDriverName() === 'mysql' ? DB::connection()->getDatabaseName() : null;
+        $packageTables = fn (): array => array_values(array_filter(
+            Schema::getTableListing($schema, false),
+            fn (string $table): bool => str_starts_with($table, 'airwallex_'),
+        ));
+        $expected = [
+            'airwallex_checkouts', 'airwallex_customers', 'airwallex_domain_events', 'airwallex_operations',
+            'airwallex_subscription_items', 'airwallex_subscription_slots', 'airwallex_subscription_transitions',
+            'airwallex_subscriptions', 'airwallex_webhook_receipts', 'airwallex_sweeps',
+            'airwallex_global_account_deposits', 'airwallex_payment_customers', 'airwallex_payment_disputes',
+            'airwallex_payment_instrument_defaults', 'airwallex_payment_instruments', 'airwallex_payment_intents',
+            'airwallex_payment_method_observations', 'airwallex_payment_observations', 'airwallex_payment_operations',
+            'airwallex_payment_receipts', 'airwallex_payment_refunds',
+        ];
+        self::assertEqualsCanonicalizing($expected, $packageTables());
         $this->artisan('migrate:rollback', ['--force' => true])->assertSuccessful();
-        self::assertFalse(Schema::hasTable('airwallex_customers'));
+        self::assertSame([], $packageTables());
         $this->artisan('migrate', ['--force' => true])->assertSuccessful();
-        self::assertTrue(Schema::hasTable('airwallex_subscriptions'));
+        self::assertEqualsCanonicalizing($expected, $packageTables());
     }
 
     public function test_retry_migration_backfills_legacy_orders_and_refuses_lossy_duplicate_history_rollback(): void
