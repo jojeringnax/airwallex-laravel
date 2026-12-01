@@ -191,6 +191,33 @@ class PaymentsIntentTest extends TestCase
         $this->payments->createIntent('float', 'another-order', 12.34, 'EUR');
     }
 
+    #[DataProvider('merchantOrderCharacters')]
+    public function test_merchant_order_id_length_is_checked_before_reserving_an_intent(string $character): void
+    {
+        $order = str_repeat($character, 64);
+        try {
+            $this->payments->createIntentMinor('invalid-order-id', $order.$character, '100', 'EUR');
+            self::fail('An oversized merchant order ID was accepted.');
+        } catch (ConflictException) {
+            self::assertSame([], $this->requests);
+            self::assertSame(0, Operation::count());
+            self::assertSame(0, Intent::count());
+        }
+
+        $intent = $this->payments->createIntentMinor('valid-order-id', $order, '100', 'EUR');
+
+        self::assertSame($order, $intent->merchant_order_id);
+        self::assertSame($order, $intent->order_reservation);
+        self::assertSame(1, Operation::count());
+        self::assertSame(1, Intent::count());
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function merchantOrderCharacters(): array
+    {
+        return ['ASCII' => ['x'], 'UTF-8' => ['🚀']];
+    }
+
     public function test_sle_uses_provider_zero_precision_and_retains_original_command(): void
     {
         self::assertSame('100', Amount::fromMinor('100', 'SLE'));
