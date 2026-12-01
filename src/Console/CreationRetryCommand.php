@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Console;
 
 use Jojeringnax\AirwallexLaravel\BillingContext;
+use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
@@ -28,6 +29,9 @@ class CreationRetryCommand extends BillingCommand
                 throw new ConflictException('Select an operation and supply actor/reason.');
             }
             $payments = $this->option('payments');
+            if (! $payments && config('airwallex.migration_profile') === 'payments') {
+                throw new ConfigurationException('This migration profile requires --payments.');
+            }
             $context = $payments ? app(Context::class) : app(BillingContext::class);
             $query = $payments ? PaymentOperation::query() : ModelRegistry::query('operation');
             $operation = $query->where($context->attributes())->findOrFail($id);

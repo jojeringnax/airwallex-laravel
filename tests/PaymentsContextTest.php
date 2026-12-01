@@ -60,7 +60,11 @@ class PaymentsContextTest extends TestCase
         self::assertStringNotContainsString('private@example.test', Operation::first()->getRawOriginal('intent'));
         self::assertStringNotContainsString('private@example.test', $customer->toJson());
         self::assertArrayNotHasKey('client_secret', $customer->snapshot);
-        self::assertSame(0, \Jojeringnax\AirwallexLaravel\Models\Customer::count());
+        if (config('airwallex.migration_profile') === 'payments') {
+            self::assertFalse(Schema::hasTable('airwallex_customers'));
+        } else {
+            self::assertSame(0, \Jojeringnax\AirwallexLaravel\Models\Customer::count());
+        }
         self::assertSame($customer->id, $payments->createCustomer('customer-one', ['email' => 'private@example.test'])->id);
         self::assertCount(4, $http->requests); // login, create, canonical, read-only repeat
         $this->expectException(ConflictException::class);

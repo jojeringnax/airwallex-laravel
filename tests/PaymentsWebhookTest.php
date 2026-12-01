@@ -198,7 +198,11 @@ class PaymentsWebhookTest extends TestCase
         }
         self::assertSame([], $http->requests);
         self::assertSame(0, DB::table('jobs')->count());
-        self::assertSame(0, WebhookReceipt::count());
+        if (config('airwallex.migration_profile') === 'payments') {
+            self::assertFalse(Schema::hasTable('airwallex_webhook_receipts'));
+        } else {
+            self::assertSame(0, WebhookReceipt::count());
+        }
     }
 
     public function test_conflicting_duplicate_invalidates_active_receipt_before_projection_commit_and_keeps_body_private(): void

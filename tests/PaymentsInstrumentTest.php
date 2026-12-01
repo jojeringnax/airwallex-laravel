@@ -6,6 +6,7 @@ namespace Jojeringnax\AirwallexLaravel\Tests;
 
 use Closure;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Contracts\InstrumentRevocationHandler;
 use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
@@ -27,6 +28,7 @@ use Jojeringnax\AirwallexLaravel\Services\OperationManager;
 use Jojeringnax\AirwallexLaravel\Services\RecoveryManager;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -305,7 +307,11 @@ class PaymentsInstrumentTest extends TestCase
         self::assertCount(1, $handler->events);
         self::assertSame($instrument->id, $handler->events[0]->resourceId);
         self::assertNotNull($handler->events[0]->payload['revoked_at']);
-        self::assertSame(0, BillingOperation::count());
+        if (config('airwallex.migration_profile') === 'payments') {
+            self::assertFalse(Schema::hasTable('airwallex_operations'));
+        } else {
+            self::assertSame(0, BillingOperation::count());
+        }
         self::assertSame(1, count(array_filter($http->requests, fn ($request) => str_ends_with($request->getUri()->getPath(), '/disable'))));
         $this->expectException(EvidenceException::class);
         app(Instruments::class)->verified($this->customer, 'cst-one');
@@ -446,6 +452,7 @@ class PaymentsInstrumentTest extends TestCase
         }
     }
 
+    #[Group('requires-airwallex-billing')]
     public function test_billing_source_bridge_requires_same_collector_account_even_when_opaque_method_id_matches(): void
     {
         $this->seedInstrument();
@@ -469,6 +476,7 @@ class PaymentsInstrumentTest extends TestCase
     }
 
     #[DataProvider('sourceClaimChanges')]
+    #[Group('requires-airwallex-billing')]
     public function test_source_creation_and_same_key_reads_retain_the_owned_method_after_local_revocation(bool $changeAtClaim): void
     {
         $instrument = $this->seedInstrument();
@@ -547,6 +555,7 @@ class PaymentsInstrumentTest extends TestCase
     }
 
     #[DataProvider('sourceRecoveryChoices')]
+    #[Group('requires-airwallex-billing')]
     public function test_unknown_source_creation_recovers_only_original_correlation_without_another_write(bool $retry): void
     {
         $this->seedInstrument();

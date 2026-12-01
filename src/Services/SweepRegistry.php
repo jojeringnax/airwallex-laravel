@@ -20,8 +20,11 @@ class SweepRegistry
     /** @var array<string, SweepFamily> */
     private array $families = [];
 
-    public function __construct(BillingContext $context)
+    public function __construct(?BillingContext $context)
     {
+        if ($context === null) {
+            return;
+        }
         foreach (['customer', 'subscription', 'checkout', 'operation', 'receipt', 'event'] as $name) {
             $model = match ($name) {
                 'receipt' => 'webhook_receipt',

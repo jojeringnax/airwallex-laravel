@@ -27,7 +27,9 @@ class AirwallexServiceProvider extends ServiceProvider
         $this->mergeConfigFrom(__DIR__.'/../config/airwallex.php', 'airwallex');
         $this->app->register(Payments\PaymentsServiceProvider::class);
         $this->app->scoped(CommitGuard::class);
-        $this->app->scoped(Services\SweepRegistry::class);
+        $this->app->scoped(Services\SweepRegistry::class, fn (Application $app) => new Services\SweepRegistry(
+            $app['config']->get('airwallex.migration_profile') === 'payments' ? null : $app->make(BillingContext::class),
+        ));
         $this->app->scoped(BillingContext::class, fn (Application $app) => new BillingContext(
             $this->stringConfig($app, 'environment'),
             $this->stringConfig($app, 'organization_id'),
@@ -74,21 +76,31 @@ class AirwallexServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
-        $this->loadRoutesFrom(__DIR__.'/../routes/airwallex.php');
+        $profile = $this->app['config']->get('airwallex.migration_profile', 'all');
+        if (! in_array($profile, ['all', 'payments'], true)) {
+            throw new ConfigurationException('Airwallex migration profile must be all or payments.');
+        }
+        $root = __DIR__.'/../database/migrations';
+        $migrations = [$root.'/shared', $root.'/payments'];
+        if ($profile === 'all') {
+            $migrations[] = $root.'/billing';
+            $this->loadRoutesFrom(__DIR__.'/../routes/airwallex.php');
+        }
+        $this->loadMigrationsFrom($migrations);
         if ($this->app->runningInConsole()) {
-            $this->commands([
-                Console\ReconcileCommand::class,
-                Console\OperationsCommand::class,
-                Console\CreationRetryCommand::class,
-                Console\ReceiptsCommand::class,
-                Console\EventsCommand::class,
-                Console\PruneReceiptsCommand::class,
-                Console\TransitionsCommand::class,
-                Console\SweepCommand::class,
-            ]);
+            $this->commands([Console\CreationRetryCommand::class, Console\SweepCommand::class]);
+            if ($profile === 'all') {
+                $this->commands([
+                    Console\ReconcileCommand::class,
+                    Console\OperationsCommand::class,
+                    Console\ReceiptsCommand::class,
+                    Console\EventsCommand::class,
+                    Console\PruneReceiptsCommand::class,
+                    Console\TransitionsCommand::class,
+                ]);
+            }
             $this->publishes([__DIR__.'/../config/airwallex.php' => config_path('airwallex.php')], 'airwallex-config');
-            $this->publishes([__DIR__.'/../database/migrations' => database_path('migrations')], 'airwallex-migrations');
+            $this->publishes(array_fill_keys($migrations, database_path('migrations')), 'airwallex-migrations');
         }
     }
 

@@ -11,9 +11,10 @@ return new class extends Migration
 {
     public function up(): void
     {
-        foreach (['airwallex_operations', 'airwallex_payment_operations'] as $name) {
-            Schema::table($name, fn (Blueprint $table) => $table->longText('retry_release')->nullable());
+        if (config('airwallex.migration_profile') !== 'payments' && ! Schema::hasColumn('airwallex_operations', 'retry_release')) {
+            Schema::table('airwallex_operations', fn (Blueprint $table) => $table->longText('retry_release')->nullable());
         }
+        Schema::table('airwallex_payment_operations', fn (Blueprint $table) => $table->longText('retry_release')->nullable());
         Schema::table('airwallex_payment_intents', fn (Blueprint $table) => $table->string('order_reservation')->nullable());
         DB::table('airwallex_payment_intents')->update(['order_reservation' => DB::raw('merchant_order_id')]);
         Schema::table('airwallex_payment_intents', function (Blueprint $table): void {
@@ -33,8 +34,9 @@ return new class extends Migration
             $table->unique(['environment', 'account_id', 'merchant_order_id'], 'aw_pa_intent_order');
             $table->dropColumn('order_reservation');
         });
-        foreach (['airwallex_operations', 'airwallex_payment_operations'] as $name) {
-            Schema::table($name, fn (Blueprint $table) => $table->dropColumn('retry_release'));
+        if (config('airwallex.migration_profile') !== 'payments' && Schema::hasColumn('airwallex_operations', 'retry_release')) {
+            Schema::table('airwallex_operations', fn (Blueprint $table) => $table->dropColumn('retry_release'));
         }
+        Schema::table('airwallex_payment_operations', fn (Blueprint $table) => $table->dropColumn('retry_release'));
     }
 };

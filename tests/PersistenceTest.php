@@ -59,7 +59,7 @@ class PersistenceTest extends TestCase
 
     public function test_retry_migration_backfills_legacy_orders_and_refuses_lossy_duplicate_history_rollback(): void
     {
-        $migration = require __DIR__.'/../database/migrations/2026_11_13_000001_add_creation_retry_history.php';
+        $migration = require __DIR__.'/../database/migrations/shared/2026_11_13_000001_add_creation_retry_history.php';
         $migration->down();
         $context = ['environment' => 'sandbox', 'account_id' => 'migration-account'];
         $customerId = (string) Str::ulid();
@@ -85,6 +85,22 @@ class PersistenceTest extends TestCase
             self::assertTrue(Schema::hasColumn('airwallex_payment_intents', 'order_reservation'));
             self::assertSame(2, DB::table('airwallex_payment_intents')->count());
         }
+    }
+
+    public function test_reapplying_shared_retry_migration_preserves_existing_billing_history(): void
+    {
+        $customer = Customer::create($this->identity('billing', 'billing'));
+        $operation = app(OperationManager::class)->prepare($customer, 'preserved-history', 'test', [], []);
+        $operation->forceFill(['retry_release' => ['outcome' => 'unknown']])->save();
+        $migration = require __DIR__.'/../database/migrations/shared/2026_11_13_000001_add_creation_retry_history.php';
+
+        config(['airwallex.migration_profile' => 'payments']);
+        $migration->down();
+        config(['airwallex.migration_profile' => 'all']);
+        $migration->up();
+
+        self::assertSame(['outcome' => 'unknown'], $operation->fresh()->retry_release);
+        self::assertTrue(Schema::hasColumn('airwallex_payment_intents', 'order_reservation'));
     }
 
     public function test_mixed_keys_morph_maps_and_configured_models_are_preserved(): void
@@ -210,7 +226,7 @@ class PersistenceTest extends TestCase
 
     public function test_schedule_migration_backfills_only_owned_raw_bound_proof(): void
     {
-        $migration = require __DIR__.'/../database/migrations/2026_11_10_000003_add_confirmed_schedule_end.php';
+        $migration = require __DIR__.'/../database/migrations/billing/2026_11_10_000003_add_confirmed_schedule_end.php';
         $migration->down();
         $customer = Customer::create($this->identity('a', 'customer-test'));
         $proven = $this->subscription($customer, 'sub-proof');
@@ -227,7 +243,7 @@ class PersistenceTest extends TestCase
 
     public function test_routing_migration_backfills_only_owned_positive_provider_values(): void
     {
-        $migration = require __DIR__.'/../database/migrations/2026_11_10_000004_add_observed_subscription_routing.php';
+        $migration = require __DIR__.'/../database/migrations/billing/2026_11_10_000004_add_observed_subscription_routing.php';
         $migration->down();
         $customer = Customer::create($this->identity('a', 'customer-test'));
         $proven = $this->subscription($customer, 'sub-proof');
