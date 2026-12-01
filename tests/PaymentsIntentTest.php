@@ -363,10 +363,7 @@ class PaymentsIntentTest extends TestCase
         config(['airwallex.preserve_response_objects' => $preserveObjects]);
         $operation = $this->loseCreationResponse();
         $reserved = Intent::sole();
-        $this->intentListPages = [
-            ['items' => [['id' => 'intent-owned']], 'has_more' => $throughCommand],
-            ['items' => [], 'has_more' => false],
-        ];
+        $this->intentListPages = [['items' => [['id' => 'intent-owned']], 'has_more' => false]];
         $this->advance([]);
 
         if ($throughCommand) {
@@ -385,7 +382,7 @@ class PaymentsIntentTest extends TestCase
         self::assertSame(1, $this->writes());
         self::assertSame('account-payments', $this->requests[0]->getHeaderLine('x-login-as'));
         $reads = $this->intentReads();
-        self::assertCount($throughCommand ? 3 : 2, $reads);
+        self::assertCount(2, $reads);
         $retrieve = array_pop($reads);
         self::assertSame('/api/v1/pa/payment_intents/intent-owned', $retrieve->getUri()->getPath());
         foreach ($reads as $number => $read) {
@@ -403,6 +400,75 @@ class PaymentsIntentTest extends TestCase
     public static function intentDiscoveryChoices(): array
     {
         return ['API with normal arrays' => [false, false], 'command with preserved objects' => [true, true]];
+    }
+
+    #[DataProvider('lateCreationAcknowledgements')]
+    public function test_create_acknowledgement_cannot_replace_an_intent_recovered_before_its_write(string $acknowledgedId): void
+    {
+        $this->intentListPages = [['items' => [['id' => 'intent-owned']], 'has_more' => false]];
+        $this->writeAcknowledgement = fn (array $state) => [...$state, 'id' => $acknowledgedId];
+        $recovered = null;
+        $recovering = false;
+        DB::connection()->beforeExecuting(function (string $sql, array $bindings) use ($acknowledgedId, &$recovered, &$recovering): void {
+            if ($recovering || ! str_starts_with($sql, 'update ') || ! str_contains($sql, 'airwallex_payment_operations')
+                || ($bindings[0] ?? null) !== $acknowledgedId) {
+                return;
+            }
+            $recovering = true;
+            $operation = Operation::sole();
+            self::assertSame('in_flight', $operation->status);
+            self::assertNull($operation->remote_id);
+            $recovered = $this->payments->recoverIntent($operation->id);
+        });
+
+        $returned = null;
+        $failure = null;
+        try {
+            $returned = $this->payments->createIntent('create', 'order', '10', 'USD');
+        } catch (AmbiguousOperationException $exception) {
+            $failure = $exception;
+        }
+
+        self::assertInstanceOf(Intent::class, $recovered);
+        self::assertSame('intent-owned', Intent::sole()->remote_id);
+        self::assertSame('intent-owned', Operation::sole()->remote_id);
+        self::assertSame('succeeded', Operation::sole()->status);
+        self::assertNull(Operation::sole()->lock_key);
+        self::assertSame(1, Observation::count());
+        self::assertSame(1, $this->writes());
+        self::assertCount(2, $this->intentReads());
+        if ($acknowledgedId === 'intent-owned') {
+            self::assertNull($failure);
+            self::assertSame($recovered->id, $returned?->id);
+        } else {
+            self::assertNull($returned);
+            self::assertSame('evidence', $failure?->causeCategory);
+        }
+    }
+
+    public static function lateCreationAcknowledgements(): array
+    {
+        return ['matching acknowledgement' => ['intent-owned'], 'contradictory acknowledgement' => ['intent-contradictory']];
+    }
+
+    public function test_create_acknowledgement_after_explicit_retry_release_is_quarantined(): void
+    {
+        $this->afterWrite = fn (Operation $operation) => app(CreationRetries::class)->allowRetry($operation, 'consumer', 'explicit release before acknowledgement');
+
+        try {
+            $this->payments->createIntent('create', 'order', '10', 'USD');
+            self::fail('A late acknowledgement adopted a superseded intent.');
+        } catch (AmbiguousOperationException $exception) {
+            self::assertSame('conflict', $exception->causeCategory);
+        }
+
+        $operation = Operation::sole();
+        self::assertSame('superseded', $operation->status);
+        self::assertSame('intent-owned', $operation->remote_id);
+        self::assertNull(Intent::sole()->remote_id);
+        self::assertSame(['SUPERSEDED_UNKNOWN_CREATION', 'SUPERSEDED_CREATION_LOCATOR'], Observation::orderBy('id')->get()->pluck('payload.status')->all());
+        self::assertSame(1, $this->writes());
+        self::assertSame([], $this->intentReads());
     }
 
     #[DataProvider('unprovenIntentDiscoveries')]
@@ -443,6 +509,7 @@ class PaymentsIntentTest extends TestCase
             'repeated identity across pages' => [[['items' => [$only], 'has_more' => true], ['items' => [$only], 'has_more' => false]], [], 2],
             'missing pagination proof' => [[['items' => [$only]]], [], 1],
             'empty continuation' => [[['items' => [], 'has_more' => true]], [], 1],
+            'empty terminal continuation' => [[['items' => [$only], 'has_more' => true], ['items' => [], 'has_more' => false]], [], 2],
             'contradictory list order' => [[['items' => [[...$only, 'merchant_order_id' => 'other']], 'has_more' => false]], [], 1],
             'contradictory list account' => [[['items' => [[...$only, 'connected_account_id' => 'other']], 'has_more' => false]], [], 1],
             'canonical intent ID' => [$single, ['id' => 'another-intent'], 2],

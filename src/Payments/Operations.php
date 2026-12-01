@@ -98,7 +98,15 @@ class Operations
                 throw new EvidenceException('Payments response has no resource identity.');
             }
             // Persist identity before any further HTTP or interpretation of the result.
-            $operation->refresh()->forceFill(['remote_id' => $remote['id']])->save();
+            if ($operation->kind === 'intent.create') {
+                // Recovery may have committed the original Intent while the acknowledgement was in flight.
+                Operation::query()->whereKey($operation->id)->whereNull('remote_id')->update(['remote_id' => $remote['id']]);
+                if ($operation->refresh()->remote_id !== $remote['id']) {
+                    throw new EvidenceException('Payments creation response contradicts the retained resource identity.');
+                }
+            } else {
+                $operation->refresh()->forceFill(['remote_id' => $remote['id']])->save();
+            }
             app(CreationRetries::class)->assertCurrent($operation, $remote['id']);
             if ($operation->target_id !== null && $remote['id'] !== $operation->target_id) {
                 throw new EvidenceException('Payments mutation response contradicts the original target.');
