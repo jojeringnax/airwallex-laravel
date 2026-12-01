@@ -6,6 +6,7 @@ namespace Jojeringnax\AirwallexLaravel\Tests;
 
 use Closure;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Contracts\InstrumentRevocationHandler;
 use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
