@@ -113,6 +113,7 @@ jobs:
       matrix:
         php: ['8.3', '8.4', '8.5']
         laravel: ['12', '13']
+        dependencies: [lowest, latest]
     services:
       mysql:
         image: mysql:8.0.42@sha256:63823b8e2cbe4ae0c558155e02d00beba56130fbc3d147efccbdb328ae2dbb9e
@@ -139,22 +140,33 @@ jobs:
           extensions: pdo_mysql
           coverage: none
           tools: composer:2.11.2
-      - name: Resolve current framework graph
+      - name: Resolve framework graph
         env:
           LARAVEL_MAJOR: ${{ matrix.laravel }}
+          DEPENDENCIES: ${{ matrix.dependencies }}
         run: |
           if [ "$LARAVEL_MAJOR" = 12 ]; then
             composer require --dev --no-update 'orchestra/testbench:^10.0' 'laravel/framework:^12.69'
           else
             composer require --dev --no-update 'orchestra/testbench:^11.0' 'laravel/framework:^13.30'
           fi
-          composer update --prefer-dist --no-interaction
+          if [ "$DEPENDENCIES" = lowest ]; then
+            composer update --prefer-lowest --prefer-stable --prefer-dist --no-interaction
+          else
+            composer update --prefer-dist --no-interaction
+          fi
+      - name: Audit locked dependencies with bounded network recovery
+        run: python3 tools/audit-dependencies.py
       - name: Qualify the Payments-only migration and runtime profile
         run: |
           php -r 'echo (new PDO("mysql:host=127.0.0.1;port=3306", "root", ""))->getAttribute(PDO::ATTR_SERVER_VERSION), PHP_EOL;'
           vendor/bin/phpunit --filter 'Payments.*Test|DatabaseRequirementsTest' --exclude-group requires-airwallex-billing
+      - name: Record exact dependency resolution
+        run: composer show --format=json > dependency-versions.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: payments-mysql-8.0.42-php${{ matrix.php }}-laravel${{ matrix.laravel }}
-          path: composer.lock
+          name: payments-mysql-8.0.42-php${{ matrix.php }}-laravel${{ matrix.laravel }}-${{ matrix.dependencies }}
+          path: |
+            composer.lock
+            dependency-versions.json
