@@ -1,5 +1,15 @@
 # Installation and upgrades
 
+## Upgrading from 0.3.0
+
+Select `jojeringnax/airwallex-laravel:^0.4` and update your application lock with dependencies. The release requires `jojeringnax/airwallex-php-sdk:^0.2.0`. Update any application-level SDK constraint or references to an older SDK source. The API and webhook versions remain `2026-08-21`.
+
+Take a database backup and rehearse the upgrade on a disposable copy. Apply pending package migrations before starting new web and queue workers. They add intent confirmation evidence, support provider-originated refunds and create dispute and deposit tables. If the application owns published migrations, compare recorded basenames and copy missing migrations before running `php artisan migrate`. Retain the existing application encryption keys and rebuild the config cache.
+
+New intent creation validates merchant order IDs before reserving them. Supply a stable ID of 1–64 UTF-8 characters. Preserve original operation IDs and request identities when servicing previous attempts. `recoverIntent($localOperationId)` can look up an intent after a lost create response using the stored merchant order. Review the [Payments workflow](docs/payments.md#payment-intents-and-exact-amounts) before handling an ambiguous result.
+
+Standalone Payments installations can select the [Payments-only migration profile](#payments-only-migration-profile). Existing Billing installations use the default profile.
+
 ## Upgrading from 0.2.0
 
 Select `jojeringnax/airwallex-laravel:^0.3` and update the application lock with dependencies. The SDK requirement remains `jojeringnax/airwallex-php-sdk:^0.1.3`. No new schema migration is required by v0.3.0; apply any outstanding older package migrations. Restart long-running queue workers so every command uses the new reservation policy.

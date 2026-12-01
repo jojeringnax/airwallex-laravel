@@ -1,5 +1,17 @@
 # Release notes
 
+## 0.4.0
+
+This release requires `jojeringnax/airwallex-php-sdk:^0.2.0`. Follow the [v0.3.0 upgrade steps](UPGRADING.md#upgrading-from-030) for dependency and Payments schema changes.
+
+- Read owned [Payment Attempts and saved-card authentication challenges](docs/payments.md#payment-attempts-and-saved-card-authentication). Resume customer authentication on the original intent.
+- Discover and reconcile [refunds created outside the package](docs/refunds.md#refunds-created-outside-the-package) against the original owned capture.
+- Adopt [verified cards by exact migration report references](docs/instruments.md#adopt-cards-from-an-airwallex-migration-report). Qualification with an externally migrated consent still needs an [Airwallex-approved pilot](https://github.com/jojeringnax/airwallex-laravel/issues/129).
+- Reconcile [settlements and bank payouts](docs/reconciliation.md), observe [owned payment disputes](docs/payments-webhooks.md#owned-payment-disputes), and receive or recover [Global Account deposit observations](docs/payments-webhooks.md#incoming-global-account-deposits).
+- Recover a Payment Intent after a lost create response by finding one candidate for the original merchant order and verifying it against the original operation. Recovery sends only reads to Airwallex.
+- Reject merchant order IDs longer than 64 characters before recording an Intent or Operation.
+- Run standalone Payments on MySQL 8.0.42 with the opt-in [Payments-only migration profile](docs/payments.md#payments-only-migrations). Billing on MySQL requires 8.4.11 or later in the 8.4 LTS series.
+
 ## 0.3.0 — 2026-11-16
 
 This minor release changes creation retry behavior to prevent a new action key from silently authorizing a duplicate provider resource. Follow the [v0.2.0 upgrade steps](UPGRADING.md#upgrading-from-020).
