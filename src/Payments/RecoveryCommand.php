@@ -12,7 +12,7 @@ use Throwable;
 
 class RecoveryCommand extends BillingCommand
 {
-    protected $signature = 'airwallex:payments-recover {--family=all : all, intent, refund, instrument, method, operation, prepared, receipt, event, dispute, deposit or prune} {--limit=100 : Rows per family} {--after=} {--id=} {--remote-id=} {--replay : Explicit replay of one retained receipt} {--sweep : Persist fair per-family progress using the recovery foundation} {--seconds=30 : Sweep scheduling seconds per family} {--include-terminal : Include completed intents, refunds and disabled Consents}';
+    protected $signature = 'airwallex:payments-recover {--family=all : all, intent, refund, instrument, method, operation, prepared, receipt, event, dispute, dispute-discovery, deposit or prune} {--limit=100 : Rows per family} {--after=} {--id=} {--remote-id=} {--replay : Explicit replay of one retained receipt} {--sweep : Persist fair per-family progress using the recovery foundation} {--seconds=30 : Sweep scheduling seconds per family} {--include-terminal : Include completed intents, refunds and disabled Consents} {--from= : Dispute discovery update time lower bound} {--to= : Dispute discovery update time upper bound} {--cursor= : Dispute discovery provider page cursor}';
 
     protected $description = 'Recover canonical account-owned Payments state without replaying financial writes';
 
@@ -27,6 +27,23 @@ class RecoveryCommand extends BillingCommand
             $id = $this->identifierOption('id');
             $after = $this->identifierOption('after');
             $candidate = $this->identifierOption('remote-id');
+            $from = $this->identifierOption('from');
+            $to = $this->identifierOption('to');
+            $cursor = $this->option('cursor');
+            $includeTerminal = (bool) $this->option('include-terminal');
+            if ($name === 'dispute-discovery') {
+                if ($from === null || $to === null || ($cursor !== null && (! is_string($cursor) || $cursor === ''))
+                    || $id !== null || $after !== null || $candidate !== null || $includeTerminal || $this->option('replay') || $this->option('sweep')) {
+                    throw new ConflictException('Dispute discovery requires a fixed update window and accepts a provider page cursor.');
+                }
+                $page = app(Disputes::class)->accountPage($from, $to, $cursor, $limit);
+                $this->reportRow(['family' => $name, 'count' => count($page['items']), 'unknown_count' => count($page['unknown']), 'next_cursor' => $page['nextCursor']]);
+
+                return self::SUCCESS;
+            }
+            if ($from !== null || $to !== null || $cursor !== null) {
+                throw new ConflictException('The update window and provider page cursor require the dispute-discovery family.');
+            }
             if (($name === 'all' && ($id !== null || $after !== null)) || ($candidate !== null && ($name !== 'operation' || $id === null))
                 || ($this->option('replay') && ($name !== 'receipt' || $id === null)) || ($this->option('sweep') && ($id !== null || $after !== null))) {
                 throw new ConflictException('Select one explicit family for manual cursors, receipt replay or candidate association.');
@@ -40,7 +57,6 @@ class RecoveryCommand extends BillingCommand
                 return self::SUCCESS;
             }
             $failed = false;
-            $includeTerminal = (bool) $this->option('include-terminal');
             if ($this->option('sweep')) {
                 $seconds = $this->option('seconds');
                 if (! is_string($seconds) || ! preg_match('/^[1-9][0-9]{0,3}$/D', $seconds) || (int) $seconds > 3600) {

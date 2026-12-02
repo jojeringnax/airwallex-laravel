@@ -35,6 +35,7 @@ Manual bounded reads/recovery use `airwallex:payments-recover`:
 | `--family=intent\|refund\|instrument\|method\|operation\|prepared\|receipt\|event\|dispute\|deposit` | One account-scoped family. `all` is default. `--limit=100` (1–1,000) applies per family. |
 | `--after=LOCAL_ID` / `--id=LOCAL_ID` | Manual cursor or one row; requires one family. Output contains safe local IDs/classifications. |
 | `--family=operation --id=ID --remote-id=PROVIDER_ID` | Operator-known locator for original attempted creation; canonical proof remains mandatory. |
+| `--family=dispute-discovery --from=TIME --to=TIME [--cursor=CURSOR]` | Scan one account-wide dispute page with explicit update-time bounds. `--limit` sets the page size. |
 | `--family=receipt --id=ID --replay` | Explicitly replay one retained eligible body. |
 | `--family=prune --limit=100` | Bounded terminal body retention. |
 | `--include-terminal` | Include completed Intents, settled or failed Refunds, and disabled Consents in batch recovery. A targeted `--id` can read those resources directly. |
@@ -78,6 +79,8 @@ foreach ($page['items'] as $dispute) {
 ```
 
 Use explicit timezone-bearing bounds and repeat a fixed time window until `nextCursor` is null. Start a new window with null and overlap the preceding window's boundary. Store each returned opaque cursor after processing that page and keep the bounds and page size fixed during pagination. This discovers missed disputes for each tracked Intent. Use `airwallex:payments-recover --family=dispute` to refresh known disputes. Older canonical snapshots cannot replace newer provider timestamps, and an equal timestamp with conflicting evidence stays retryable.
+
+After missed deliveries across the account, an account operator can use `app(\Jojeringnax\AirwallexLaravel\Payments\Disputes::class)->accountPage($fromUpdatedAt, $toUpdatedAt, cursor: $savedCursor)` or the `dispute-discovery` command. Dispute list items supply locators. Canonical reads still prove ownership before persisting a dispute or queuing an observation. The service reports unassociated dispute IDs in `unknown`. The command prints only `count`, `unknown_count` and the next opaque `next_cursor` alongside the family name. Keep the same bounds and page size until that cursor is null. Authorize account-level access before exposing this service.
 
 Filter `PaymentObserved` for `airwallex_payment_disputes`. Payloads expose the provider dispute ID, parent Intent and optional Attempt IDs, status, stage, exact amount and currency, response deadline, and provider update time. They share `payment_dispute/REMOTE_ID` across the lifecycle. The versioned canonical projection also exposes provider reason description, original code and type when supplied. The model encrypts the reason and omits it from serialization. Applications can use `stage` with the provider's preserved status to interpret `REQUIRES_RESPONSE`, `WON`, `LOST`, and other outcomes. [Provider evidence](provider-contracts.md#payment-disputes-and-global-account-deposits)
 

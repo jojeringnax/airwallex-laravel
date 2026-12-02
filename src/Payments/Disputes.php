@@ -30,11 +30,57 @@ class Disputes
     public function page(Customer $customer, Intent $intent, string $fromUpdatedAt, string $toUpdatedAt, ?string $cursor = null, int $pageSize = 100): array
     {
         $intent = $this->confirmedIntent($customer, $intent);
+        $page = $this->windowPage($fromUpdatedAt, $toUpdatedAt, $cursor, $pageSize, $intent->remote_id);
+        foreach ($page['items'] as $item) {
+            Proof::identity($item, $item['id'], $this->context);
+        }
+
+        return [
+            'items' => array_map(fn (array $item) => $this->observe($item['id'], $intent)
+                ?? throw new OwnershipException('Payment dispute has no owned intent.'), $page['items']),
+            'nextCursor' => $page['nextCursor'],
+        ];
+    }
+
+    /**
+     * Discover disputes for an account operator across billables in the configured account.
+     *
+     * @return array{items:list<Dispute>,unknown:list<string>,nextCursor:?string}
+     */
+    public function accountPage(string $fromUpdatedAt, string $toUpdatedAt, ?string $cursor = null, int $pageSize = 100): array
+    {
+        $page = $this->windowPage($fromUpdatedAt, $toUpdatedAt, $cursor, $pageSize);
+        $items = [];
+        $unknown = [];
+        foreach ($page['items'] as $item) {
+            $id = $item['id'];
+            try {
+                Proof::identity($item, $id, $this->context);
+                $remote = $this->retrieve($id);
+            } catch (OwnershipException) {
+                $unknown[] = $id;
+
+                continue;
+            }
+            $dispute = $this->project($id, $remote, allowUnlinked: true);
+            if ($dispute === null) {
+                $unknown[] = $id;
+            } else {
+                $items[] = $dispute;
+            }
+        }
+
+        return ['items' => $items, 'unknown' => $unknown, 'nextCursor' => $page['nextCursor']];
+    }
+
+    /** @return array{items:list<array>,nextCursor:?string} */
+    private function windowPage(string $fromUpdatedAt, string $toUpdatedAt, ?string $cursor, int $pageSize, ?string $intentId = null): array
+    {
         if ($pageSize < 1 || $pageSize > 1000 || Timestamp::compare($fromUpdatedAt, $toUpdatedAt) > 0) {
             throw new EvidenceException('Payment dispute recovery window or page size is invalid.');
         }
         $page = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentDisputes()->list([
-            'payment_intent_id' => $intent->remote_id,
+            ...($intentId === null ? [] : ['payment_intent_id' => $intentId]),
             'from_updated_at' => $fromUpdatedAt,
             'to_updated_at' => $toUpdatedAt,
             'page' => $cursor ?? '0',
@@ -45,30 +91,30 @@ class Disputes
             throw new EvidenceException('Payment dispute recovery cursor is malformed or repeated.');
         }
 
-        $items = Proof::pageItems($page);
-        foreach ($items as $item) {
-            Proof::identity($item, $item['id'], $this->context);
-        }
-
-        return [
-            'items' => array_map(fn (array $item) => $this->observe($item['id'], $intent)
-                ?? throw new OwnershipException('Payment dispute has no owned intent.'), $items),
-            'nextCursor' => $next,
-        ];
+        return ['items' => Proof::pageItems($page), 'nextCursor' => $next];
     }
 
     /** @internal Canonical association for the configured account, with no caller-provided owner. */
     public function observe(string $id, ?Intent $expected = null): ?Dispute
     {
-        $sdk = app(Client::class)->sdk->payments();
-        $remote = SdkResponseShape::normalize($sdk->paymentDisputes()->retrieve($id));
+        return $this->project($id, $this->retrieve($id), $expected);
+    }
+
+    private function retrieve(string $id): array
+    {
+        $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentDisputes()->retrieve($id));
         Proof::identity($remote, $id, $this->context);
 
+        return $remote;
+    }
+
+    private function project(string $id, array $remote, ?Intent $expected = null, bool $allowUnlinked = false): ?Dispute
+    {
         $intentId = Proof::identifier($remote['payment_intent_id'] ?? null);
         $attemptId = Proof::identifier($remote['payment_attempt_id'] ?? null);
         $attempt = null;
         if ($attemptId !== null) {
-            $attempt = SdkResponseShape::normalize($sdk->paymentAttempts()->retrieve($attemptId));
+            $attempt = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentAttempts()->retrieve($attemptId));
             Proof::identity($attempt, $attemptId, $this->context);
             $attemptIntentId = Proof::identifier($attempt['payment_intent_id'] ?? null);
             if ($attemptIntentId === null || ($intentId !== null && $intentId !== $attemptIntentId)) {
@@ -77,6 +123,9 @@ class Disputes
             $intentId = $attemptIntentId;
         }
         if ($intentId === null) {
+            if ($allowUnlinked && ($remote['payment_intent_id'] ?? null) === null && ($remote['payment_attempt_id'] ?? null) === null) {
+                return null;
+            }
             throw new EvidenceException('Payment dispute has no canonical intent or linked attempt.');
         }
         $intent = Intent::query()->where($this->context->attributes())->where('remote_id', $intentId)->first();
