@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Illuminate\Contracts\Events\Dispatcher;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Events;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Throwable;
 
 class OutboxDispatcher
@@ -28,7 +28,7 @@ class OutboxDispatcher
         $token = (string) Str::uuid();
         $claim = ModelRegistry::query('domain_event')->where($this->context->attributes())->whereKey($eventId)->whereNull('dispatched_at')
             ->where(fn ($query) => $query->whereNull('lease_until')->orWhere('lease_until', '<=', now()));
-        if ($claim->update(['lease_token' => $token, 'lease_until' => now()->addSeconds($seconds), 'attempts' => DB::raw('attempts + 1')]) !== 1) {
+        if ($claim->update(['lease_token' => $token, 'lease_until' => now()->addSeconds($seconds), 'attempts' => Database::connection()->raw('attempts + 1')]) !== 1) {
             return false;
         }
         try {

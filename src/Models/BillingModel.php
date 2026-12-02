@@ -8,6 +8,7 @@ use Illuminate\Database\Eloquent\Concerns\HasUlids;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Carbon;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 
 /**
  * @property string $id
@@ -23,6 +24,11 @@ abstract class BillingModel extends Model
     protected $dateFormat = 'Y-m-d H:i:s.u';
 
     protected $hidden = ['observed_routing', 'snapshot', 'intent', 'url', 'body', 'payload'];
+
+    public function getConnectionName()
+    {
+        return Database::name() ?? parent::getConnectionName();
+    }
 
     /** @return list<string> */
     protected function immutable(): array

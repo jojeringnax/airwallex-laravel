@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
@@ -12,6 +11,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Dispute;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 
@@ -125,7 +125,7 @@ class Disputes
 
     private function persist(Intent $intent, string $id, array $details): Dispute
     {
-        return DB::transaction(function () use ($intent, $id, $details): Dispute {
+        return Database::connection()->transaction(function () use ($intent, $id, $details): Dispute {
             app(CommitGuard::class)->assertMayCommit();
             $identity = [...$this->context->attributes(), 'remote_id' => $id];
             $query = Dispute::query()->where($identity);

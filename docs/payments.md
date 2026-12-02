@@ -11,6 +11,8 @@ Set `AIRWALLEX_MIGRATION_PROFILE=payments` before migrating an application that 
 
 All qualified database versions work with both profiles. Use the default `all` profile for managed Billing, including the Payments-to-Billing Source bridge.
 
+Call mutations after the host transaction commits, or use the [dedicated package database connection](operations.md#database-connection-and-transaction-boundaries).
+
 Authorize the persisted application model before creating this explicit entry point. It does not install an authentication guard or change Cashier methods:
 
 ```php

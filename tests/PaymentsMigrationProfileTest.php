@@ -14,6 +14,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\SweepRegistry;
+use Jojeringnax\AirwallexLaravel\Tests\Support\TestDatabase;
 use Symfony\Component\Process\Process;
 
 class PaymentsMigrationProfileTest extends TestCase
@@ -32,25 +33,33 @@ class PaymentsMigrationProfileTest extends TestCase
 
     public function test_standalone_profile_migrates_rolls_back_and_reapplies_without_billing(): void
     {
+        config(['database.connections.host' => TestDatabase::connection(), 'airwallex.database.connection' => 'testing']);
+        DB::setDefaultConnection('host');
+        $schema = Schema::connection('testing');
+        $arguments = ['--database' => 'testing', '--force' => true];
         $this->artisan('migrate', ['--force' => true])->assertSuccessful();
-        self::assertTrue(Schema::hasTable('airwallex_payment_customers'));
-        self::assertTrue(Schema::hasTable('airwallex_payment_disputes'));
-        self::assertTrue(Schema::hasTable('airwallex_global_account_deposits'));
-        self::assertTrue(Schema::hasTable('airwallex_sweeps'));
-        self::assertFalse(Schema::hasTable('airwallex_customers'));
-        self::assertFalse(Schema::hasTable('airwallex_operations'));
-        self::assertFalse(Schema::hasTable('airwallex_domain_events'));
+        self::assertFalse(Schema::hasTable('airwallex_payment_customers'));
+        self::assertSame(0, DB::table('migrations')->count());
+
+        $this->artisan('migrate', $arguments)->assertSuccessful();
+        self::assertTrue($schema->hasTable('airwallex_payment_customers'));
+        self::assertTrue($schema->hasTable('airwallex_payment_disputes'));
+        self::assertTrue($schema->hasTable('airwallex_global_account_deposits'));
+        self::assertTrue($schema->hasTable('airwallex_sweeps'));
+        self::assertFalse($schema->hasTable('airwallex_customers'));
+        self::assertFalse($schema->hasTable('airwallex_operations'));
+        self::assertFalse($schema->hasTable('airwallex_domain_events'));
         self::assertFalse(Route::has('airwallex.webhook'));
         self::assertArrayNotHasKey('airwallex:operations', Artisan::all());
         self::assertArrayHasKey('airwallex:payments-recover', Artisan::all());
         self::assertArrayHasKey('airwallex:allow-creation-retry', Artisan::all());
         self::assertSame('payments', app(SweepRegistry::class)->families('payments_receipt')[0]->ownerType);
-        $this->artisan('migrate:rollback', ['--force' => true])->assertSuccessful();
-        self::assertFalse(Schema::hasTable('airwallex_payment_customers'));
-        self::assertFalse(Schema::hasTable('airwallex_sweeps'));
-        $this->artisan('migrate', ['--force' => true])->assertSuccessful();
-        self::assertTrue(Schema::hasTable('airwallex_payment_customers'));
-        self::assertFalse(Schema::hasTable('airwallex_customers'));
+        $this->artisan('migrate:rollback', $arguments)->assertSuccessful();
+        self::assertFalse($schema->hasTable('airwallex_payment_customers'));
+        self::assertFalse($schema->hasTable('airwallex_sweeps'));
+        $this->artisan('migrate', $arguments)->assertSuccessful();
+        self::assertTrue($schema->hasTable('airwallex_payment_customers'));
+        self::assertFalse($schema->hasTable('airwallex_customers'));
     }
 
     public function test_earlier_payments_migration_records_upgrade_without_recreating_owned_rows(): void

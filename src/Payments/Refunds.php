@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
@@ -21,6 +20,7 @@ use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\ReceiptOutcome;
 use Jojeringnax\AirwallexLaravel\Services\SubscriptionSynchronizer;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 use Throwable;
@@ -31,6 +31,7 @@ class Refunds
 
     public function create(Customer $customer, Intent $intent, string $key, mixed $amount, array $options = []): Refund
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customers->current($customer);
         $intent = $this->intents->owned($customer, $intent);
         $amount = Amount::canonical($amount, $intent->currency);
@@ -40,7 +41,7 @@ class Refunds
         }
         $body = [...$options, 'amount' => $amount, 'payment_intent_id' => $intent->remote_id];
         try {
-            [$operation, $refund] = DB::transaction(function () use ($customer, $intent, $key, $body, $amount): array {
+            [$operation, $refund] = Database::connection()->transaction(function () use ($customer, $intent, $key, $body, $amount): array {
                 $operation = $this->operations->prepare($customer, $key, 'refund.create', $body);
                 $refund = Refund::query()->firstOrCreate(['operation_id' => $operation->id], [
                     ...$this->context->attributes(), 'customer_id' => $customer->id, 'intent_id' => $intent->id, 'amount' => $amount, 'currency' => $intent->currency,
@@ -73,7 +74,7 @@ class Refunds
                     throw new ConflictException('Refund exceeds the conservatively observed unreserved captured amount.');
                 }
             };
-            DB::transaction(function () use ($customer, $check): void {
+            Database::connection()->transaction(function () use ($customer, $check): void {
                 $this->lockCustomer($customer);
                 $check();
             });
@@ -99,7 +100,7 @@ class Refunds
         $intent = $this->intents->reconcile($customer, $this->intents->owned($customer, $intent));
         $remote = $this->allRemote($intent);
 
-        return DB::transaction(function () use ($customer, $intent, $remote): string {
+        return Database::connection()->transaction(function () use ($customer, $intent, $remote): string {
             $this->lockCustomer($customer);
             $current = $this->intents->owned($customer, $intent);
             if ($current->revision !== $intent->revision || ! $current->paid()) {
@@ -223,7 +224,7 @@ class Refunds
             throw new EvidenceException('Canonical refund does not correlate to the original request and exact reserved amount.');
         }
 
-        return DB::transaction(function () use ($customer, $refund, $intent, $remote, $id): Refund {
+        return Database::connection()->transaction(function () use ($customer, $refund, $intent, $remote, $id): Refund {
             $this->lockCustomer($customer);
             [, $current, $currentIntent] = $this->owned($customer, $refund);
             if ($current->remote_id !== null && $current->remote_id !== $id) {
@@ -253,7 +254,7 @@ class Refunds
         $amount = Amount::canonical($remote['amount'], $intent->currency);
         $id = $remote['id'];
 
-        return DB::transaction(function () use ($customer, $intent, $remote, $id, $amount): Refund {
+        return Database::connection()->transaction(function () use ($customer, $intent, $remote, $id, $amount): Refund {
             $this->lockCustomer($customer);
             $currentIntent = $this->intents->owned($customer, $intent);
             if ($currentIntent->revision !== $intent->revision || $this->operationFor($remote) !== null) {

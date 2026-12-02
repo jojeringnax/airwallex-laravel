@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Resource\Payments\CustomerClientSecret;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
@@ -18,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\SubscriptionSynchronizer;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Throwable;
 
@@ -48,11 +48,12 @@ class Customers
 
     public function create(Model $billable, string $key, array $profile = []): Customer
     {
+        Database::assertOutsideTransaction();
         Operations::validateKey($key);
         $this->profile($profile);
         $customer = $this->reserve($billable);
         if ($customer->merchant_customer_id === null) {
-            $customer = DB::transaction(function () use ($customer): Customer {
+            $customer = Database::connection()->transaction(function () use ($customer): Customer {
                 $query = Customer::query()->whereKey($customer->id);
                 $query->lockForUpdate();
                 $current = $query->firstOrFail();
@@ -97,6 +98,7 @@ class Customers
 
     public function sync(Customer $customer, string $key, array $profile): Customer
     {
+        Database::assertOutsideTransaction();
         $customer = $this->current($customer);
         $this->profile($profile);
         if ($customer->remote_id === null) {
@@ -199,7 +201,7 @@ class Customers
 
     private function attach(Customer $customer, array $remote, string $id, bool $explicit = false, ?Operation $creation = null): Customer
     {
-        return DB::transaction(function () use ($customer, $remote, $id, $explicit, $creation): Customer {
+        return Database::connection()->transaction(function () use ($customer, $remote, $id, $explicit, $creation): Customer {
             app(CommitGuard::class)->assertMayCommit();
             $this->context->assertModel($customer);
             $query = Customer::query()->whereKey($customer->id);

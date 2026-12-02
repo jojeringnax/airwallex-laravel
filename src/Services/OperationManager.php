@@ -7,7 +7,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\Airwallex\Exception\ValidationException;
@@ -20,6 +19,7 @@ use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Throwable;
@@ -56,7 +56,7 @@ class OperationManager
         $identity = [...$this->context->attributes(), 'action_key' => $actionKey];
         try {
             /** @var Operation */
-            return DB::transaction(function () use ($identity, $hash, $customer, $kind, $intent, $subscription, $name, $lockKey): Operation {
+            return Database::connection()->transaction(function () use ($identity, $hash, $customer, $kind, $intent, $subscription, $name, $lockKey): Operation {
                 app(CommitGuard::class)->assertMayCommit();
                 ModelRegistry::query('customer')->whereKey($customer->id)->lockForUpdate()->firstOrFail();
                 $existing = ModelRegistry::query('operation')->where($identity)->first();
@@ -94,6 +94,7 @@ class OperationManager
     /** @param Closure():array<array-key,mixed> $write @param Closure(array,Operation):mixed $confirm */
     public function execute(Operation $operation, Closure $write, Closure $confirm): mixed
     {
+        Database::assertOutsideTransaction();
         $this->context->assertModel($operation);
         app(Client::class);
         app(CreationRetries::class)->assertCurrent($operation);
@@ -128,7 +129,7 @@ class OperationManager
                 ModelRegistry::query('operation')->whereKey($operation->id)->where('status', 'in_flight')->update(['status' => 'ambiguous', 'error_code' => 'reconciliation_required']);
                 throw new AmbiguousOperationException($operation->id, $exception);
             }
-            DB::transaction(function () use ($operation): void {
+            Database::connection()->transaction(function () use ($operation): void {
                 app(CommitGuard::class)->assertMayCommit();
                 $operation->refresh();
                 $operation->forceFill(['status' => 'failed', 'lock_key' => null, 'error_code' => 'sdk_validation'])->save();
@@ -150,7 +151,7 @@ class OperationManager
     public function acknowledgeItemEffect(Operation $operation): void
     {
         $this->context->assertModel($operation);
-        DB::transaction(function () use ($operation): void {
+        Database::connection()->transaction(function () use ($operation): void {
             app(CommitGuard::class)->assertMayCommit();
             $operation->refresh();
             if (! in_array($operation->kind, ['subscription.quantity', 'subscription.items', 'subscription.swap', 'subscription.add_item', 'subscription.remove_item'], true)
@@ -169,7 +170,7 @@ class OperationManager
     public function succeed(Operation $operation): void
     {
         $this->context->assertModel($operation);
-        DB::transaction(function () use ($operation): void {
+        Database::connection()->transaction(function () use ($operation): void {
             app(CommitGuard::class)->assertMayCommit();
             $operation->refresh();
             app(CreationRetries::class)->assertCurrent($operation);
@@ -183,7 +184,7 @@ class OperationManager
         if ($subscription->status !== 'CANCELLED') {
             throw new ConflictException('Only confirmed provider termination releases a subscription name.');
         }
-        DB::transaction(function () use ($subscription): void {
+        Database::connection()->transaction(function () use ($subscription): void {
             app(CommitGuard::class)->assertMayCommit();
             if (! ModelRegistry::query('subscription')->whereKey($subscription->id)->where('status', 'CANCELLED')->exists()) {
                 throw new ConflictException('Subscription termination is not persisted.');

@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Closure;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\Airwallex\Exception\ValidationException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
@@ -18,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Throwable;
 
@@ -31,7 +31,7 @@ class Operations
         self::validateKey($key);
         $hash = hash('sha256', CanonicalJson::encode([$customer->id, $kind, $target, $specification ?? $intent]));
         try {
-            return DB::transaction(function () use ($customer, $key, $kind, $intent, $target, $lock, $hash): Operation {
+            return Database::connection()->transaction(function () use ($customer, $key, $kind, $intent, $target, $lock, $hash): Operation {
                 app(CommitGuard::class)->assertMayCommit();
                 $query = Customer::query()->whereKey($customer->id);
                 $query->lockForUpdate();
@@ -72,12 +72,13 @@ class Operations
     /** @param Closure():array $write @param Closure(array,Operation):mixed $confirm */
     public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null): mixed
     {
+        Database::assertOutsideTransaction();
         $this->context->assertModel($operation);
         // SDK construction validates local configuration without authentication or HTTP.
         // A local setup failure therefore leaves the original command safely prepared.
         app(Client::class);
         app(CreationRetries::class)->assertCurrent($operation);
-        DB::transaction(function () use ($operation, $beforeClaim): void {
+        Database::connection()->transaction(function () use ($operation, $beforeClaim): void {
             app(CommitGuard::class)->assertMayCommit();
             $query = Customer::query()->whereKey($operation->customer_id);
             $query->lockForUpdate();
@@ -157,7 +158,7 @@ class Operations
     public function rejectPrepared(Operation $operation): void
     {
         $this->context->assertModel($operation);
-        DB::transaction(function () use ($operation): void {
+        Database::connection()->transaction(function () use ($operation): void {
             app(CommitGuard::class)->assertMayCommit();
             $rejected = Operation::query()->whereKey($operation->id)->where('status', 'prepared')->update([
                 'status' => 'failed', 'lock_key' => null, 'error_code' => 'precondition_failed',

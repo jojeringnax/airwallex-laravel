@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Closure;
 use DateTimeInterface;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\Airwallex\Exception\SdkException;
 use Jojeringnax\Airwallex\Exception\ValidationException;
@@ -23,6 +22,7 @@ use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Models\SubscriptionItem;
 use Jojeringnax\AirwallexLaravel\SubscriptionBuilder;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Quantity;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
@@ -420,7 +420,7 @@ class SubscriptionManager
                 throw new OwnershipException('Candidate subscription has no matching owned creation correlation.');
             }
             Routing::assertSubscription($remote);
-            DB::transaction(function () use ($operation, $candidateId): void {
+            Database::connection()->transaction(function () use ($operation, $candidateId): void {
                 app(CommitGuard::class)->assertMayCommit();
                 $operation->refresh();
                 if (! in_array($operation->status, ['in_flight', 'ambiguous', 'succeeded'], true) || ($operation->remote_id !== null && $operation->remote_id !== $candidateId)) {
@@ -742,7 +742,7 @@ class SubscriptionManager
     /** @param array<string,?string> $attributes */
     private function confirmScheduleProjection(Subscription $subscription, array $attributes): void
     {
-        DB::transaction(function () use ($subscription, $attributes): void {
+        Database::connection()->transaction(function () use ($subscription, $attributes): void {
             app(CommitGuard::class)->assertMayCommit();
             $query = ModelRegistry::query('subscription')->whereKey($subscription->id)->where('revision', $subscription->revision);
             $query->lockForUpdate();
@@ -1055,7 +1055,7 @@ class SubscriptionManager
             $check();
         } catch (Throwable $exception) {
             try {
-                DB::transaction(function () use ($operation): void {
+                Database::connection()->transaction(function () use ($operation): void {
                     app(CommitGuard::class)->assertMayCommit();
                     $changed = ModelRegistry::query('operation')->whereKey($operation->id)->where('status', 'prepared')->update(['status' => 'failed', 'lock_key' => null, 'error_code' => 'preflight_rejected']);
                     if ($changed !== 1) {

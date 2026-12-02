@@ -151,6 +151,9 @@ class PaymentsWebhookTest extends TestCase
 
     public function test_signed_event_is_only_locator_and_real_workers_deliver_canonical_observations_once_per_identity(): void
     {
+        config(['database.connections.host' => TestDatabase::connection(), 'airwallex.database.connection' => 'testing']);
+        DB::setDefaultConnection('host');
+        $database = DB::connection('testing');
         $interleave = null;
         $http = $this->transport(function () use (&$interleave) {
             $race = $interleave;
@@ -171,7 +174,7 @@ class PaymentsWebhookTest extends TestCase
         self::assertSame('pending', $receipt->status);
         self::assertSame([], $http->requests);
         self::assertSame('sync', config('queue.default'));
-        self::assertSame(1, DB::table('jobs')->where('queue', 'payment-receipts')->count());
+        self::assertSame(1, $database->table('jobs')->where('queue', 'payment-receipts')->count());
         $concurrentReceipt = $this->postDelivery($this->body('event-pending-other'));
         $interleave = fn () => app(Receipts::class)->process($concurrentReceipt->id);
         $this->work('payment-receipts');
@@ -185,7 +188,7 @@ class PaymentsWebhookTest extends TestCase
         $count = count($http->requests);
         $this->postDelivery($body);
         self::assertSame($count, count($http->requests));
-        self::assertSame(0, DB::table('jobs')->count());
+        self::assertSame(0, $database->table('jobs')->count());
         foreach (['attempt-one', 'attempt-two'] as $index => $attemptId) {
             $this->state = [...$this->state, 'status' => 'REQUIRES_PAYMENT_METHOD', 'updated_at' => '2026-11-11T09:00:0'.($index + 2).'Z',
                 'latest_payment_attempt' => ['id' => $attemptId, 'status' => 'FAILED']];
@@ -231,7 +234,7 @@ class PaymentsWebhookTest extends TestCase
         foreach (array_slice($http->requests, 1) as $request) {
             self::assertSame('GET', $request->getMethod());
         }
-        self::assertSame(0, DB::table('failed_jobs')->count());
+        self::assertSame(0, $database->table('failed_jobs')->count());
     }
 
     public function test_foreign_owner_version_alias_and_malformed_wrapper_are_durably_quarantined(): void

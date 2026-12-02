@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Closure;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
@@ -17,6 +16,7 @@ use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Pages;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
@@ -170,7 +170,7 @@ class SubscriptionSynchronizer
             }
         }
         try {
-            return DB::transaction(function () use ($customer, $name, $remoteId, $before, $operation, $remote, $after, $items, $afterProjection): Subscription {
+            return Database::connection()->transaction(function () use ($customer, $name, $remoteId, $before, $operation, $remote, $after, $items, $afterProjection): Subscription {
                 app(CommitGuard::class)->assertMayCommit();
                 ModelRegistry::query('customer')->whereKey($customer->id)->lockForUpdate()->firstOrFail();
                 if ($operation !== null) {

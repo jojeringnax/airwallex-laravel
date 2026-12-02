@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Observation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\PaymentModel;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 
 class Observations
 {
@@ -19,7 +19,7 @@ class Observations
     {
         $this->context->assertModel($resource);
         app(CommitGuard::class)->assertMayCommit();
-        if (DB::transactionLevel() < 1) {
+        if (Database::connection()->transactionLevel() < 1) {
             throw new ConflictException('Payments observations must commit with their canonical projection.');
         }
         $allowed = [
@@ -34,7 +34,7 @@ class Observations
 
         $observation = Observation::query()->firstOrCreate($identity, ['resource_type' => $resource->getTable(), 'resource_id' => $resource->id, 'payload' => $payload]);
         try {
-            DB::afterCommit(fn () => app(ObservationDispatcher::class)->enqueue($observation->id));
+            Database::connection()->afterCommit(fn () => app(ObservationDispatcher::class)->enqueue($observation->id));
         } catch (\Throwable) {
             // Minimal bootstraps may lack after-commit callbacks; scheduled delivery recovers it.
         }

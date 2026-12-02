@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
@@ -20,6 +19,7 @@ use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\SourceManager;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 use Throwable;
@@ -32,6 +32,7 @@ class Instruments
 
     public function createSetup(Customer $customer, string $key, array $options = []): BrowserSetup
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customer($customer);
         if (array_diff(array_keys($options), ['next_triggered_by', 'merchant_trigger_reason', 'metadata', 'terms_of_use']) !== []) {
             throw new ConflictException('Consent setup identity and request fields are managed by the package.');
@@ -95,7 +96,7 @@ class Instruments
             throw new OwnershipException('Payment Method has no known account-owned association.');
         }
         $method = $this->method($customer, $methodId);
-        DB::transaction(function () use ($customer, $methodId, $method): void {
+        Database::connection()->transaction(function () use ($customer, $methodId, $method): void {
             $this->lockCustomer($customer);
             $proof = MethodObservation::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $methodId])->firstOrFail();
             if ($proof->provider_updated_at !== $method['updated_at'] || $proof->status !== $method['status']) {
@@ -108,7 +109,7 @@ class Instruments
                     'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))];
                 $instrument->forceFill(['method_status' => $method['status'], 'method_type' => $method['type'], 'snapshot' => $snapshot, 'revision' => $instrument->revision + 1])->save();
                 if ($method['status'] !== 'CREATED') {
-                    DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                    Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
                 }
                 app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status, 'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id, 'revoked_at' => $instrument->revoked_at]);
             }
@@ -227,20 +228,20 @@ class Instruments
             $instrument = $this->complete($customer, $instrument->remote_id);
             $this->assertUsable($instrument);
         }
-        DB::transaction(function () use ($customer, $instrument): void {
+        Database::connection()->transaction(function () use ($customer, $instrument): void {
             $this->lockCustomer($customer, enabled: true);
             if ($instrument !== null) {
                 $current = $this->local($customer, $instrument->remote_id);
                 $this->assertUsable($current);
             }
-            DB::table('airwallex_payment_instrument_defaults')->updateOrInsert(['customer_id' => $customer->id], ['instrument_id' => $instrument?->id]);
+            Database::connection()->table('airwallex_payment_instrument_defaults')->updateOrInsert(['customer_id' => $customer->id], ['instrument_id' => $instrument?->id]);
         });
     }
 
     public function default(Customer $customer): ?Instrument
     {
         $customer = $this->customer($customer, enabled: true);
-        $id = DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->value('instrument_id');
+        $id = Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->value('instrument_id');
         if ($id === null) {
             return null;
         }
@@ -304,6 +305,7 @@ class Instruments
 
     private function mutate(Customer $customer, string $key, string $action, string $id, array $body): BrowserSetup
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customer($customer);
         $instrument = $this->local($customer, $id);
         $operation = $this->operations->prepare($customer, $key, 'consent.'.$action, $body, $id);
@@ -311,14 +313,14 @@ class Instruments
             return new BrowserSetup($this->recover($operation));
         }
         if ($action === 'disable') {
-            DB::transaction(function () use ($customer, $instrument): void {
+            Database::connection()->transaction(function () use ($customer, $instrument): void {
                 $this->lockCustomer($customer, enabled: true);
                 Instrument::query()->whereKey($instrument->id)->whereNull('revoked_at')->update(['revoked_at' => now()->utc()]);
                 $instrument->refresh();
                 app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status,
                     'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id,
                     'revoked_at' => $instrument->revoked_at]);
-                DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
             });
         }
 
@@ -397,7 +399,7 @@ class Instruments
             throw new EvidenceException('Consent and Payment Method types disagree.');
         }
 
-        return DB::transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization): Instrument {
+        return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization): Instrument {
             $this->lockCustomer($customer, enabled: $expectedMethodId !== null);
             $current = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($current !== null && ($current->customer_id !== $customer->id || $before === null || $current->revision !== $before->revision)) {
@@ -436,7 +438,7 @@ class Instruments
             }
             $instrument->save();
             if ($instrument->status !== 'VERIFIED' || $instrument->method_status !== 'CREATED' || $instrument->revoked_at !== null) {
-                DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
             }
             app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status, 'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id, 'revoked_at' => $instrument->revoked_at]);
 
@@ -457,7 +459,7 @@ class Instruments
         Timestamp::compare($method['updated_at'], $method['updated_at']);
         // Preserve independent positive Method evidence even if the Consent observation
         // is later rejected as stale. Other Consents cannot erase a known disable.
-        DB::transaction(function () use ($customer, $id, $method): void {
+        Database::connection()->transaction(function () use ($customer, $id, $method): void {
             $this->lockCustomer($customer);
             $proof = MethodObservation::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($proof !== null) {

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
@@ -19,6 +18,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\SubscriptionSynchronizer;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 use Throwable;
@@ -29,6 +29,7 @@ class Intents
 
     public function create(Customer $customer, string $key, string $merchantOrderId, mixed $amount, string $currency, array $options = []): Intent
     {
+        Database::assertOutsideTransaction();
         $customer = $this->confirmedCustomer($customer);
         $amount = Amount::canonical($amount, $currency);
         if (Amount::units($amount, $currency) === '0') {
@@ -41,7 +42,7 @@ class Intents
         $this->options($options, ['additional_info', 'descriptor', 'merchant_category_code', 'merchant_website_url', 'metadata', 'order', 'payment_method_options', 'return_url', 'risk_control_options']);
         $body = [...$options, 'amount' => $amount, 'currency' => $currency, 'merchant_order_id' => $merchantOrderId, 'customer_id' => $customer->remote_id];
         try {
-            [$operation, $intent] = DB::transaction(function () use ($customer, $key, $body, $merchantOrderId, $amount, $currency): array {
+            [$operation, $intent] = Database::connection()->transaction(function () use ($customer, $key, $body, $merchantOrderId, $amount, $currency): array {
                 $operation = $this->operations->prepare($customer, $key, 'intent.create', $body);
                 if ($operation->status === 'failed') {
                     throw new ConflictException('This Payments intent creation was rejected before association.', $operation->id);
@@ -323,12 +324,13 @@ class Intents
 
     private function action(Customer $customer, Intent $intent, string $key, string $action, array $body, ?string $consentId = null, ?string $methodId = null): Intent
     {
+        Database::assertOutsideTransaction();
         $customer = $this->confirmedCustomer($customer);
         $intent = $this->owned($customer, $intent);
         if ($intent->remote_id === null) {
             throw new ConflictException('Original intent must be recovered before another action.');
         }
-        $operation = DB::transaction(function () use ($customer, $intent, $key, $action, $body, $consentId, $methodId): Operation {
+        $operation = Database::connection()->transaction(function () use ($customer, $intent, $key, $action, $body, $consentId, $methodId): Operation {
             // Retain the existing identity for saved-card commands across the wire correction.
             $specification = $consentId === null ? $body : [...$body, 'triggered_by' => 'merchant'];
             $operation = $this->operations->prepare($customer, $key, 'intent.'.$action, ['body' => $body, 'before_captured' => $intent->captured_amount], $intent->remote_id, 'customer/'.$customer->id, $specification);
@@ -519,7 +521,7 @@ class Intents
             throw new EvidenceException('Latest Payments attempt has no canonical identity.');
         }
 
-        return DB::transaction(function () use ($customer, $intent, $remote, $id, $captured, $attemptId, $recoveredCreation): Intent {
+        return Database::connection()->transaction(function () use ($customer, $intent, $remote, $id, $captured, $attemptId, $recoveredCreation): Intent {
             app(CommitGuard::class)->assertMayCommit();
             // The creation guard locks and refreshes the operation before attaching a recovered identity.
             if ($recoveredCreation !== null && (! in_array($recoveredCreation->status, ['in_flight', 'ambiguous', 'succeeded'], true)

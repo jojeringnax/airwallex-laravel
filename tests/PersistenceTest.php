@@ -22,6 +22,7 @@ use Jojeringnax\AirwallexLaravel\Models\SubscriptionSlot;
 use Jojeringnax\AirwallexLaravel\Models\WebhookReceipt;
 use Jojeringnax\AirwallexLaravel\Services\OperationManager;
 use Jojeringnax\AirwallexLaravel\Tests\Fixtures\Team;
+use Jojeringnax\AirwallexLaravel\Tests\Support\TestDatabase;
 
 class PersistenceTest extends TestCase
 {
@@ -118,6 +119,14 @@ class PersistenceTest extends TestCase
 
     public function test_mixed_keys_morph_maps_and_configured_models_are_preserved(): void
     {
+        config(['database.connections.host' => TestDatabase::connection(), 'airwallex.database.connection' => 'testing']);
+        $host = Schema::connection('host');
+        if (DB::connection('host')->getDriverName() === 'sqlite') {
+            $host->create('local_users', fn (Blueprint $table) => $table->increments('id'));
+            $host->create('local_teams', fn (Blueprint $table) => $table->string('id')->primary());
+        }
+        DB::setDefaultConnection('host');
+
         Relation::enforceMorphMap(['user' => LocalUser::class, 'team' => Team::class]);
         config(['airwallex.models.customer' => CustomCustomer::class, 'airwallex.models.subscription' => CustomSubscription::class]);
         foreach ([[LocalUser::class, '42'], [Team::class, 'c3401000-1234-4000-a000-123456789012'], [Team::class, '01JQWTT1PNBDGYX7BX5RB8ATXK']] as [$class, $key]) {
@@ -125,7 +134,9 @@ class PersistenceTest extends TestCase
             $customer = app(OperationManager::class)->reserveCustomer($billable);
             self::assertInstanceOf(CustomCustomer::class, $customer);
             self::assertSame($key, $customer->billable_id);
-            self::assertSame($key, (string) $customer->billable->getKey());
+            self::assertSame('testing', $customer->getConnection()->getName());
+            self::assertTrue($billable->is($customer->billable));
+            self::assertTrue($billable->is($customer->load('billable')->billable));
             self::assertSame($customer->id, $billable->customerMapping()->id);
             $subscription = $this->subscription($customer, 'sub-'.$key);
             self::assertInstanceOf(CustomSubscription::class, $customer->subscriptions()->first());
@@ -133,6 +144,7 @@ class PersistenceTest extends TestCase
         }
         Relation::morphMap([], false);
         Relation::requireMorphMap(false);
+        DB::setDefaultConnection('testing');
     }
 
     public function test_context_and_case_sensitive_identity_constraints(): void

@@ -5,6 +5,9 @@ declare(strict_types=1);
 use Jojeringnax\AirwallexLaravel\Models;
 
 return [
+    'database' => [
+        'connection' => env('AIRWALLEX_DB_CONNECTION'),
+    ],
     'migration_profile' => env('AIRWALLEX_MIGRATION_PROFILE', 'all'),
     'environment' => env('AIRWALLEX_ENVIRONMENT', 'sandbox'),
     'organization_id' => env('AIRWALLEX_ORGANIZATION_ID'),

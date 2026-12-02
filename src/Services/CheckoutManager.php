@@ -7,7 +7,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\RedirectResponse;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
@@ -20,6 +19,7 @@ use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\SubscriptionBuilder;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
@@ -236,7 +236,7 @@ class CheckoutManager
         $remote = SdkResponseShape::normalize($this->client->billing()->checkouts()->retrieve($id));
         $this->verify($remote, $id, $customer, $operation, $requireCorrelation);
         try {
-            $checkout = DB::transaction(function () use ($operation, $customer, $before, $remote, $id): Checkout {
+            $checkout = Database::connection()->transaction(function () use ($operation, $customer, $before, $remote, $id): Checkout {
                 app(CommitGuard::class)->assertMayCommit();
                 ModelRegistry::query('customer')->whereKey($customer->id)->lockForUpdate()->firstOrFail();
                 app(CreationRetries::class)->assertCurrent($operation, $id);
@@ -338,7 +338,7 @@ class CheckoutManager
                 $this->linkChild($checkout, 'source', $source->id, $source->id);
             }
         } elseif (in_array($checkout->status, ['CANCELLED', 'EXPIRED'], true)) {
-            DB::transaction(function () use ($checkout, $operation): void {
+            Database::connection()->transaction(function () use ($checkout, $operation): void {
                 app(CommitGuard::class)->assertMayCommit();
                 $locked = ModelRegistry::query('checkout')->whereKey($checkout->id);
                 $locked->lockForUpdate();
@@ -357,7 +357,7 @@ class CheckoutManager
 
     private function linkChild(Checkout $checkout, string $kind, string $localId, string $remoteId): void
     {
-        DB::transaction(function () use ($checkout, $kind, $localId, $remoteId): void {
+        Database::connection()->transaction(function () use ($checkout, $kind, $localId, $remoteId): void {
             app(CommitGuard::class)->assertMayCommit();
             $locked = ModelRegistry::query('checkout')->whereKey($checkout->id);
             $locked->lockForUpdate();
@@ -553,7 +553,7 @@ class CheckoutManager
 
     private function rejectPrepared(Operation $operation): void
     {
-        DB::transaction(function () use ($operation): void {
+        Database::connection()->transaction(function () use ($operation): void {
             app(CommitGuard::class)->assertMayCommit();
             $changed = ModelRegistry::query('operation')->whereKey($operation->id)->where('status', 'prepared')->update(['status' => 'failed', 'lock_key' => null, 'error_code' => 'checkout_preflight']);
             if ($changed !== 1) {

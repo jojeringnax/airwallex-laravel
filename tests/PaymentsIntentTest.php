@@ -7,11 +7,15 @@ namespace Jojeringnax\AirwallexLaravel\Tests;
 use Closure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
+use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
+use Jojeringnax\AirwallexLaravel\Exception\OpenTransactionException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Payments;
 use Jojeringnax\AirwallexLaravel\Payments\Amount;
@@ -27,6 +31,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Operations;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
+use Jojeringnax\AirwallexLaravel\Tests\Support\TestDatabase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
@@ -172,6 +177,17 @@ class PaymentsIntentTest extends TestCase
         self::assertSame('9007199254740993.01', Amount::fromMinor('900719925474099301', 'USD'));
         self::assertSame('1234', Amount::fromMinor('1234', 'JPY'));
         self::assertSame('1.234', Amount::fromMinor('1234', 'KWD'));
+        DB::transaction(function (): void {
+            try {
+                $this->payments->createIntentMinor('create', 'order-one', '1234', 'EUR');
+                self::fail('An open package database transaction must reject the mutation.');
+            } catch (OpenTransactionException) {
+                self::assertSame([], $this->requests);
+                self::assertSame(0, Intent::count());
+                self::assertSame(0, Operation::count());
+            }
+        });
+
         $intent = $this->payments->createIntentMinor('create', 'order-one', '1234', 'EUR');
         self::assertSame('12.34', $intent->amount);
         self::assertFalse($intent->paid());
@@ -198,6 +214,58 @@ class PaymentsIntentTest extends TestCase
         }
         $this->expectException(EvidenceException::class);
         $this->payments->createIntent('float', 'another-order', 12.34, 'EUR');
+    }
+
+    public function test_create_and_confirm_stay_durable_after_a_host_database_rollback(): void
+    {
+        config(['database.connections.host' => TestDatabase::connection(), 'airwallex.database.connection' => 'testing']);
+        $host = DB::connection('host');
+        if ($host->getDriverName() === 'sqlite') {
+            $host->getSchemaBuilder()->create('intent_owners', fn (Blueprint $table) => $table->string('id')->primary());
+        }
+        DB::setDefaultConnection('host');
+        $observed = [];
+        Event::listen(PaymentObserved::class, function (PaymentObserved $event) use (&$observed, $host): void {
+            $observed[] = [$event->payload['status'], $host->transactionLevel()];
+        });
+        $this->afterWrite = static function (Operation $operation, array &$state) use ($host): void {
+            self::assertSame(1, $host->transactionLevel());
+            self::assertSame(0, $operation->getConnection()->transactionLevel());
+            if ($operation->kind === 'intent.confirm') {
+                $state['status'] = 'SUCCEEDED';
+                $state['captured_amount'] = '10.00';
+            }
+        };
+
+        try {
+            $host->beginTransaction();
+            $host->table('intent_owners')->insert(['id' => 'checkout-draft']);
+            $intent = $this->payments->createIntent('create', 'order-isolated', '10', 'USD');
+            $created = Operation::where('action_key', 'create')->sole();
+            $host->rollBack();
+
+            self::assertFalse($host->table('intent_owners')->where('id', 'checkout-draft')->exists());
+            self::assertSame('succeeded', $created->fresh()->status);
+            self::assertSame($intent->id, $this->payments->createIntent('create', 'order-isolated', '10', 'USD')->id);
+            self::assertSame(1, $this->writes());
+
+            $host->beginTransaction();
+            $host->table('intent_owners')->insert(['id' => 'checkout-draft']);
+            $this->payments->confirmIntentWithMethod($intent, 'confirm', 'method-owned');
+            $host->rollBack();
+
+            self::assertFalse($host->table('intent_owners')->where('id', 'checkout-draft')->exists());
+            $confirmed = Operation::where('action_key', 'confirm')->sole();
+            self::assertSame('succeeded', $confirmed->status);
+            self::assertSame('SUCCEEDED', $intent->fresh()->status);
+            self::assertSame(0, Artisan::call('airwallex:payments-recover', ['--family' => 'operation', '--id' => $confirmed->id]));
+            self::assertSame($intent->id, $this->payments->confirmIntentWithMethod($intent, 'confirm', 'method-owned')->id);
+            self::assertSame(2, $this->writes());
+            self::assertSame([['REQUIRES_PAYMENT_METHOD', 1], ['SUCCEEDED', 1]], $observed);
+        } finally {
+            $host->rollBack(0);
+            DB::setDefaultConnection('testing');
+        }
     }
 
     #[DataProvider('merchantOrderCharacters')]

@@ -4,12 +4,12 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Deposit;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 
@@ -103,7 +103,7 @@ class Deposits
 
     private function persist(string $id, array $details): Deposit
     {
-        return DB::transaction(function () use ($id, $details): Deposit {
+        return Database::connection()->transaction(function () use ($id, $details): Deposit {
             app(CommitGuard::class)->assertMayCommit();
             $identity = [...$this->context->attributes(), 'remote_id' => $id];
             $query = Deposit::query()->where($identity);

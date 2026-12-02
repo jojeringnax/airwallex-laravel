@@ -6,12 +6,12 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Model;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Jobs\DispatchDomainEvent;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\DomainEvent;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\QueueRouting;
 use Throwable;
 
@@ -47,9 +47,9 @@ class Outbox
                 // The committed row remains eligible for scheduled delivery.
             }
         };
-        if (DB::transactionLevel() > 0) {
+        if (Database::connection()->transactionLevel() > 0) {
             try {
-                DB::afterCommit($kick);
+                Database::connection()->afterCommit($kick);
             } catch (Throwable) {
                 // Some minimal database bootstraps have no transaction callback
                 // manager. Keep the outbox durable for scheduled delivery.
