@@ -289,19 +289,9 @@ class Intents
         try {
             if ($attemptedCreation) {
                 $id ??= $this->discoverCreation($customer, $intent, $operation);
-
-                return $this->confirm($customer, $intent, $operation, $id, recoveredCreation: true);
-            }
-            $result = $this->confirm($customer, $intent, $operation, $id);
-            if ($operation->remote_id === null) {
-                $operation->remote_id = $id;
-                $operation->save();
-            }
-            if ($operation->fresh()->status !== 'acknowledged') {
-                $this->operations->succeed($operation);
             }
 
-            return $result;
+            return $this->confirm($customer, $intent, $operation, $id);
         } catch (Throwable $exception) {
             throw new AmbiguousOperationException($operation->id, $exception);
         }
@@ -531,12 +521,12 @@ class Intents
         return $attempt?->status === 'FAILED' && $this->matchesConfirmationInstrument($attempt, $operation) ? $unchanged : null;
     }
 
-    private function confirm(Customer $customer, Intent $intent, Operation $operation, string $id, bool $recoveredCreation = false): Intent
+    private function confirm(Customer $customer, Intent $intent, Operation $operation, string $id): Intent
     {
-        return app(CreationRetries::class)->during($operation, fn () => $this->confirmCurrent($customer, $intent, $operation, $id, $recoveredCreation));
+        return app(CreationRetries::class)->during($operation, fn () => $this->confirmCurrent($customer, $intent, $operation, $id));
     }
 
-    private function confirmCurrent(Customer $customer, Intent $intent, Operation $operation, string $id, bool $recoveredCreation): Intent
+    private function confirmCurrent(Customer $customer, Intent $intent, Operation $operation, string $id): Intent
     {
         $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentIntents()->retrieve($id));
         $attempt = null;
@@ -549,24 +539,32 @@ class Intents
             };
         }
 
-        $result = $this->observe($customer, $intent, $remote, $id, $recoveredCreation ? $operation : null);
+        $attemptId = $this->latestAttemptId($remote);
+        if ($operation->kind === 'intent.confirm' && ($remote['status'] ?? null) === 'REQUIRES_PAYMENT_METHOD'
+            && $operation->confirmation_baseline !== null && $attemptId !== null && $attemptId !== $operation->confirmation_baseline['attempt_id']) {
+            $attempt ??= $this->readAttempt($intent, $attemptId);
+        }
+
+        return $this->observe($customer, $intent, $remote, $id, $operation, $attempt);
+    }
+
+    private function recordActionOutcome(Intent $result, Operation $operation, ?PaymentAttempt $attempt): void
+    {
+        if ($operation->remote_id === null) {
+            $operation->forceFill(['remote_id' => $result->remote_id])->save();
+        }
         $fulfilled = match ($operation->kind) {
             'intent.capture' => $result->captured_amount !== null
                 && Amount::compare(Amount::units($result->captured_amount, $result->currency), Amount::add(Amount::units($operation->intent['before_captured'] ?? '0', $result->currency), Amount::units($operation->intent['body']['amount'], $result->currency))) >= 0,
             'intent.cancel' => $result->status === 'CANCELLED',
-            'intent.confirm' => $result->status !== 'REQUIRES_PAYMENT_METHOD'
-                || ($operation->confirmation_baseline !== null
-                    && $this->latestAttemptId($result->snapshot) !== $operation->confirmation_baseline['attempt_id']
-                    && in_array(($attempt ?? $this->readAttempt($result))?->status, ['FAILED', 'EXPIRED', 'CANCELLED'], true)),
+            'intent.confirm' => $result->status !== 'REQUIRES_PAYMENT_METHOD' || in_array($attempt?->status, ['FAILED', 'EXPIRED', 'CANCELLED'], true),
             default => true,
         };
         if (! $fulfilled) {
             Operation::query()->whereKey($operation->id)->whereIn('status', ['in_flight', 'ambiguous', 'acknowledged'])->update(['status' => 'acknowledged', 'error_code' => 'financial_effect_unconfirmed']);
-        } elseif ($operation->status === 'acknowledged') {
+        } else {
             $this->operations->succeed($operation);
         }
-
-        return $result;
     }
 
     private function assertTerminatedWithoutCapture(Intent $intent, Operation $operation, array $remote): null
@@ -594,7 +592,7 @@ class Intents
         return null;
     }
 
-    private function observe(Customer $customer, Intent $intent, array $remote, string $id, ?Operation $recoveredCreation = null): Intent
+    private function observe(Customer $customer, Intent $intent, array $remote, string $id, ?Operation $operation = null, ?PaymentAttempt $attempt = null): Intent
     {
         $customer = $this->confirmedCustomer($customer);
         Proof::identity($remote, $id, $this->context);
@@ -620,12 +618,12 @@ class Intents
             throw new EvidenceException('Latest Payments attempt has no canonical identity.');
         }
 
-        return Database::connection()->transaction(function () use ($customer, $intent, $remote, $id, $captured, $attemptId, $recoveredCreation): Intent {
+        return Database::connection()->transaction(function () use ($customer, $intent, $remote, $id, $captured, $attemptId, $operation, $attempt): Intent {
+            // The operation guard refreshes and locks the original row before projecting.
             app(CommitGuard::class)->assertMayCommit();
-            // The creation guard locks and refreshes the operation before attaching a recovered identity.
-            if ($recoveredCreation !== null && (! in_array($recoveredCreation->status, ['in_flight', 'ambiguous', 'succeeded'], true)
-                || ($recoveredCreation->remote_id !== null && $recoveredCreation->remote_id !== $id))) {
-                throw new ConflictException('Payments creation changed during canonical recovery.');
+            if ($operation !== null && (! in_array($operation->status, ['in_flight', 'ambiguous', 'acknowledged', 'succeeded'], true)
+                || ($operation->remote_id !== null && $operation->remote_id !== $id))) {
+                throw new ConflictException('Payments operation changed during canonical confirmation.', $operation->id);
             }
             $current = $this->owned($customer, $intent);
             if ($current->remote_id !== null && $current->remote_id !== $id) {
@@ -686,9 +684,8 @@ class Intents
                 'captured_amount' => $captured, 'financial_identity' => 'payment_intent/'.$id];
             $this->observations->record($current, $financial + ($observedAttemptId !== null && $attemptStatus !== null
                 ? ['payment_attempt_id' => $observedAttemptId, 'payment_attempt_status' => $attemptStatus] : []));
-            if ($recoveredCreation !== null) {
-                $recoveredCreation->forceFill(['remote_id' => $id])->save();
-                $this->operations->succeed($recoveredCreation);
+            if ($operation !== null) {
+                $this->recordActionOutcome($current, $operation, $attempt);
             }
 
             return $current->refresh();
