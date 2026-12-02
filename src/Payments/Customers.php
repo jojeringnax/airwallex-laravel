@@ -192,7 +192,8 @@ class Customers
     private function confirmCurrent(Customer $customer, Operation $operation, string $id): Customer
     {
         $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->customers()->retrieve($id));
-        if (($remote['request_id'] ?? null) !== $operation->request_id || ! self::contains($remote, $operation->intent)) {
+        $acknowledgedUpdate = $operation->kind === 'customer.update' && $operation->target_id === $id && $operation->remote_id === $id;
+        if ((! $acknowledgedUpdate && ($remote['request_id'] ?? null) !== $operation->request_id) || ! self::contains($remote, $operation->intent)) {
             throw new EvidenceException('Payments customer action is not canonically correlated.');
         }
 

@@ -202,7 +202,8 @@ class PaymentsContextTest extends TestCase
         $http = $this->transport(function (RequestInterface $request): ResponseInterface {
             $operation = Operation::first();
 
-            return FakeHttpClient::json(['id' => 'cus-link', 'merchant_customer_id' => 'existing-merchant', 'first_name' => 'Name', ...($operation === null ? [] : ['request_id' => $operation->request_id])]);
+            return FakeHttpClient::json(['id' => 'cus-link', 'merchant_customer_id' => 'existing-merchant', 'first_name' => 'Name',
+                'request_id' => $request->getMethod() === 'POST' ? $operation?->request_id : 'original-customer-create']);
         });
         $customer = $payments->linkCustomer('cus-link');
         self::assertSame('existing-merchant', $customer->merchant_customer_id);

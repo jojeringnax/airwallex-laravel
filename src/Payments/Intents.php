@@ -144,7 +144,7 @@ class Intents
         }
         $attempt = $requestId === $operation->request_id
             ? $this->readAttempt($intent, $attemptId)
-            : $this->acknowledgedSavedAttempt($intent, $operation, $remote);
+            : $this->acknowledgedAttempt($intent, $operation, $remote);
         if ($attempt === null || $attempt->status !== 'AUTHENTICATION_REDIRECTED') {
             throw new EvidenceException('A canonical attempt awaiting authentication is required.');
         }
@@ -268,8 +268,11 @@ class Intents
         app(CreationRetries::class)->assertCurrent($operation, $operatorKnownId);
         $this->context->assertModel($operation);
         $customer = $this->confirmedCustomer($customer);
-        if ($operation->customer_id !== $customer->id || ! str_starts_with($operation->kind, 'intent.') || $operation->status === 'failed') {
+        if ($operation->customer_id !== $customer->id || ! str_starts_with($operation->kind, 'intent.')) {
             throw new OwnershipException('Payments intent operation is not recoverable under this customer.');
+        }
+        if (! in_array($operation->status, ['in_flight', 'ambiguous', 'acknowledged', 'succeeded'], true)) {
+            throw new ConflictException('Only an attempted Payments intent action can be recovered through reads.', $operation->id);
         }
         $intent = $operation->kind === 'intent.create'
             ? Intent::query()->where('operation_id', $operation->id)->firstOrFail()
@@ -407,6 +410,7 @@ class Intents
                         ]])->save();
                     }
                 },
+                fn (string $code) => $this->provesRejection($customer, $canonical, $operation, $code),
             );
         } catch (EvidenceException|ConflictException $exception) {
             $this->operations->rejectPrepared($operation);
@@ -417,27 +421,33 @@ class Intents
     private function sendAction(Intent $intent, Operation $operation, string $action, array $body): array
     {
         $remote = app(Client::class)->sdk->payments()->paymentIntents()->{$action}($intent->remote_id, [...$body, 'request_id' => $operation->request_id]);
+        if ($action !== 'confirm' && $action !== 'capture') {
+            return $remote;
+        }
+        $observation = SdkResponseShape::normalize($remote);
+        Proof::identity($observation, $intent->remote_id, $this->context);
         if ($action === 'confirm') {
-            $observation = SdkResponseShape::normalize($remote);
-            Proof::identity($observation, $intent->remote_id, $this->context);
             $attemptId = $this->latestAttemptId($observation);
-            if ($attemptId !== null && $attemptId !== $operation->confirmation_baseline['attempt_id']) {
+            if ($attemptId !== null && $attemptId !== ($operation->confirmation_baseline['attempt_id'] ?? null)) {
                 $operation->forceFill(['confirmation_attempt_id' => $attemptId])->save();
             }
+        } elseif (isset($observation['captured_amount']) && is_string($observation['updated_at'] ?? null)) {
+            $operation->forceFill(['mutation_evidence' => [
+                'captured_amount' => Amount::canonical($observation['captured_amount'], $intent->currency),
+                'updated_at' => Proof::timestamp($observation['updated_at']),
+            ]])->save();
         }
 
         return $remote;
     }
 
-    /** Prove an acknowledged saved-card action when Retrieve still echoes the Create request. */
-    private function acknowledgedSavedAttempt(Intent $intent, Operation $operation, array $remote): PaymentAttempt
+    /** Prove the specific attempt acknowledged by Confirm if Retrieve still echoes Create. */
+    private function acknowledgedAttempt(Intent $intent, Operation $operation, array $remote): PaymentAttempt
     {
         $attemptId = $operation->confirmation_attempt_id;
-        $consentId = $operation->intent['body']['payment_consent_id'] ?? null;
-        $methodId = $operation->confirmation_baseline['consent_method_id'] ?? null;
         $creation = Operation::query()->findOrFail($intent->operation_id);
         if ($operation->kind !== 'intent.confirm' || $operation->target_id !== $intent->remote_id
-            || ! is_string($consentId) || $methodId === null || $attemptId === null
+            || $operation->confirmation_baseline === null || $attemptId === null
             || $attemptId === $operation->confirmation_baseline['attempt_id'] || $attemptId !== $this->latestAttemptId($remote)
             || ($remote['request_id'] ?? null) !== $creation->request_id
             || $creation->kind !== 'intent.create' || $creation->remote_id !== $intent->remote_id || $creation->customer_id !== $intent->customer_id) {
@@ -446,10 +456,8 @@ class Intents
         $this->context->assertModel($creation);
         Proof::identity($remote, $intent->remote_id, $this->context);
         $attempt = $this->readAttempt($intent, $attemptId);
-        if ($attempt === null || ($attempt->consentId === null && $attempt->methodId === null)
-            || ($attempt->consentId !== null && $attempt->consentId !== $consentId)
-            || ($attempt->methodId !== null && $attempt->methodId !== $methodId)) {
-            throw new OwnershipException('The acknowledged confirmation attempt does not reference the original saved card.');
+        if ($attempt === null || ! $this->matchesConfirmationInstrument($attempt, $operation)) {
+            throw new OwnershipException('The acknowledged confirmation attempt does not reference the original payment instrument.');
         }
 
         $compatible = match ($remote['status'] ?? null) {
@@ -468,6 +476,53 @@ class Intents
         return $attempt;
     }
 
+    private function matchesConfirmationInstrument(PaymentAttempt $attempt, Operation $operation): bool
+    {
+        $body = $operation->intent['body'];
+        $consentId = $body['payment_consent_id'] ?? null;
+        if ($consentId === null) {
+            return $attempt->methodId !== null && $attempt->methodId === ($body['payment_method']['id'] ?? null);
+        }
+        $methodId = $operation->confirmation_baseline['consent_method_id'] ?? null;
+
+        return $methodId !== null && ($attempt->consentId !== null || $attempt->methodId !== null)
+            && ($attempt->consentId === null || $attempt->consentId === $consentId)
+            && ($attempt->methodId === null || $attempt->methodId === $methodId);
+    }
+
+    private function provesRejection(Customer $customer, Intent $before, Operation $operation, string $code): bool
+    {
+        // These are documented Payments refusals for the specific write, excluding transient and duplicate responses.
+        $allowed = match ($operation->kind) {
+            'intent.confirm' => ['authentication_declined', 'issuer_declined', 'no_3ds_liability_shift', 'provider_declined', 'risk_declined'],
+            'intent.capture' => ['amount_above_limit', 'invalid_status_for_operation'],
+            'intent.cancel' => ['invalid_status_for_operation'],
+            default => [],
+        };
+        if (! in_array($code, $allowed, true)) {
+            return false;
+        }
+        $current = $this->reconcile($customer, $before);
+        if ($operation->kind === 'intent.cancel') {
+            return $current->status !== 'CANCELLED';
+        }
+        if ($current->captured_amount !== $before->captured_amount || $current->status === 'CANCELLED') {
+            return false;
+        }
+        if ($operation->kind !== 'intent.confirm') {
+            return true;
+        }
+        if ($current->status !== 'REQUIRES_PAYMENT_METHOD' || $operation->confirmation_baseline === null) {
+            return false;
+        }
+        if ($this->latestAttemptId($current->snapshot) === $operation->confirmation_baseline['attempt_id']) {
+            return true;
+        }
+        $attempt = $this->readAttempt($current);
+
+        return $attempt?->status === 'FAILED' && $this->matchesConfirmationInstrument($attempt, $operation);
+    }
+
     private function confirm(Customer $customer, Intent $intent, Operation $operation, string $id, bool $recoveredCreation = false): Intent
     {
         return app(CreationRetries::class)->during($operation, fn () => $this->confirmCurrent($customer, $intent, $operation, $id, $recoveredCreation));
@@ -476,9 +531,15 @@ class Intents
     private function confirmCurrent(Customer $customer, Intent $intent, Operation $operation, string $id, bool $recoveredCreation): Intent
     {
         $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentIntents()->retrieve($id));
-        $attempt = ($remote['request_id'] ?? null) === $operation->request_id
-            ? null
-            : $this->acknowledgedSavedAttempt($intent, $operation, $remote);
+        $attempt = null;
+        if (($remote['request_id'] ?? null) !== $operation->request_id) {
+            $attempt = match ($operation->kind) {
+                'intent.confirm' => $this->acknowledgedAttempt($intent, $operation, $remote),
+                'intent.cancel' => $this->assertTerminatedWithoutCapture($intent, $operation, $remote),
+                'intent.capture' => $this->assertAcknowledgedCapture($intent, $operation, $remote),
+                default => throw new EvidenceException('Canonical intent does not correlate to the original action.'),
+            };
+        }
 
         $result = $this->observe($customer, $intent, $remote, $id, $recoveredCreation ? $operation : null);
         $fulfilled = match ($operation->kind) {
@@ -498,6 +559,31 @@ class Intents
         }
 
         return $result;
+    }
+
+    private function assertTerminatedWithoutCapture(Intent $intent, Operation $operation, array $remote): null
+    {
+        $before = $operation->intent['before_captured'] ?? null;
+        if (($remote['status'] ?? null) !== 'CANCELLED' || $before === null
+            || ! isset($remote['captured_amount']) || Amount::canonical($remote['captured_amount'], $intent->currency) !== $before) {
+            throw new EvidenceException('Canonical intent does not prove cancellation without further capture.');
+        }
+
+        return null;
+    }
+
+    private function assertAcknowledgedCapture(Intent $intent, Operation $operation, array $remote): null
+    {
+        $evidence = $operation->mutation_evidence;
+        $before = $operation->intent['before_captured'] ?? null;
+        if ($evidence === null || $before === null || ! isset($remote['captured_amount'])
+            || Amount::units($evidence['captured_amount'], $intent->currency) !== Amount::add(Amount::units($before, $intent->currency), Amount::units($operation->intent['body']['amount'], $intent->currency))
+            || Amount::canonical($remote['captured_amount'], $intent->currency) !== $evidence['captured_amount']
+            || Timestamp::compare(Proof::timestamp($remote['updated_at'] ?? null), $evidence['updated_at']) < 0) {
+            throw new EvidenceException('Canonical intent does not prove the specifically acknowledged capture.');
+        }
+
+        return null;
     }
 
     private function observe(Customer $customer, Intent $intent, array $remote, string $id, ?Operation $recoveredCreation = null): Intent

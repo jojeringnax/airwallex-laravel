@@ -82,6 +82,8 @@ class PaymentsMigrationProfileTest extends TestCase
         self::assertSame($operation['id'], $intent->operation_id);
         self::assertSame('legacy-customer', $customer->fresh()->remote_id);
         self::assertTrue(Schema::hasColumn('airwallex_payment_operations', 'confirmation_baseline'));
+        self::assertTrue(Schema::hasColumns('airwallex_payment_operations', ['mutation_evidence', 'provider_http_status', 'provider_error_code']));
+        self::assertNull(Operation::sole()->mutation_evidence);
         self::assertFalse(Schema::hasTable('airwallex_operations'));
 
         $arguments = ['id' => $operation['id'], '--actor' => 'operator', '--reason' => 'ticket'];

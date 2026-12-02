@@ -362,6 +362,15 @@ class Instruments
                 };
             },
             function (array $response) use ($customer, $operation): BrowserSetup {
+                if (in_array($operation->kind, ['consent.verify', 'consent.continue'], true)
+                    && ($response['customer_id'] ?? null) === $customer->remote_id && is_string($response['status'] ?? null)
+                    && Proof::identifier($response['payment_method']['id'] ?? null) !== null && is_string($response['updated_at'] ?? null)) {
+                    $operation->forceFill(['mutation_evidence' => [
+                        'status' => $response['status'], 'method_id' => $response['payment_method']['id'],
+                        'updated_at' => Proof::timestamp($response['updated_at']),
+                    ]])->save();
+                }
+
                 return new BrowserSetup($this->confirm($customer, $operation, $response['id']), null,
                     is_array($response['next_action'] ?? null) ? $response['next_action'] : null);
             });
@@ -398,9 +407,17 @@ class Instruments
         Timestamp::compare($remote['updated_at'], $remote['updated_at']);
         if ($operation !== null) {
             $intent = $operation->intent;
-            $proven = $operation->kind === 'consent.create'
-                ? Customers::contains($remote, $intent)
-                : ($remote['request_id'] ?? null) === $operation->request_id;
+            $evidence = $operation->mutation_evidence;
+            $proven = match (true) {
+                $operation->kind === 'consent.create' => Customers::contains($remote, $intent),
+                $operation->kind === 'consent.disable' => $operation->target_id === $id && $remote['status'] === 'DISABLED',
+                ($remote['request_id'] ?? null) === $operation->request_id => true,
+                $operation->kind === 'consent.update' => $operation->target_id === $id && $operation->remote_id === $id,
+                in_array($operation->kind, ['consent.verify', 'consent.continue'], true) => $operation->target_id === $id && $evidence !== null
+                    && $remote['status'] === $evidence['status'] && ($remote['payment_method']['id'] ?? null) === $evidence['method_id']
+                    && Timestamp::compare($remote['updated_at'], $evidence['updated_at']) >= 0,
+                default => false,
+            };
             if (! $proven || ($operation->kind === 'consent.disable' && $remote['status'] !== 'DISABLED')
                 || ($operation->kind === 'consent.update' && ! Customers::contains($remote, $intent))
                 || ($operation->kind === 'consent.verify' && ($remote['payment_method']['id'] ?? null) !== ($intent['payment_method']['id'] ?? null))) {

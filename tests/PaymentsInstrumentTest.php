@@ -284,30 +284,39 @@ class PaymentsInstrumentTest extends TestCase
         self::assertSame(1, count(array_filter($http->requests, fn ($request) => str_ends_with($request->getUri()->getPath(), '/verify'))));
     }
 
-    public function test_disable_timeout_clears_default_and_late_canonical_reads_cannot_restore_local_revocation(): void
+    #[DataProvider('disableResponses')]
+    public function test_disable_clears_default_and_canonical_terminal_state_resolves_original_write(bool $loseResponse): void
     {
         $instrument = $this->seedInstrument();
         $handler = new RecordingInstrumentRevocation;
         app()->instance(RecordingInstrumentRevocation::class, $handler);
         config(['airwallex.payments.events.instrument_revoked_handler' => RecordingInstrumentRevocation::class]);
-        $http = $this->transport(function (RequestInterface $request): ResponseInterface {
+        $terminal = false;
+        $http = $this->transport(function (RequestInterface $request) use (&$terminal, $loseResponse): ResponseInterface {
             if ($request->getMethod() === 'POST') {
-                throw new RuntimeException('Synthetic disable timeout');
+                if ($loseResponse) {
+                    throw new RuntimeException('Synthetic disable timeout');
+                }
+                $terminal = true;
             }
 
-            return FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method() : $this->consent());
+            return FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method() : $this->consent([
+                'request_id' => 'original-consent-create',
+                ...($terminal ? ['status' => 'DISABLED', 'updated_at' => '2026-11-11T09:01:00Z'] : []),
+            ]));
         });
         app(Instruments::class)->setDefault($this->customer, $instrument);
         try {
-            app(Instruments::class)->disable($this->customer, 'disable-command', 'cst-one');
-            self::fail('Expected ambiguous disable.');
+            $disabled = app(Instruments::class)->disable($this->customer, 'disable-command', 'cst-one');
+            self::assertFalse($loseResponse);
+            self::assertSame('DISABLED', $disabled->status);
         } catch (AmbiguousOperationException) {
-            self::assertNotNull($instrument->fresh()->revoked_at);
-            self::assertNull(DB::table('airwallex_payment_instrument_defaults')->value('instrument_id'));
+            self::assertTrue($loseResponse);
         }
+        self::assertNull(DB::table('airwallex_payment_instrument_defaults')->value('instrument_id'));
         app(Instruments::class)->complete($this->customer, 'cst-one');
         self::assertNotNull($instrument->fresh()->revoked_at);
-        self::assertCount(1, $handler->events);
+        self::assertCount($loseResponse ? 1 : 2, $handler->events);
         self::assertSame($instrument->id, $handler->events[0]->resourceId);
         self::assertNotNull($handler->events[0]->payload['revoked_at']);
         if (config('airwallex.migration_profile') === 'payments') {
@@ -315,9 +324,57 @@ class PaymentsInstrumentTest extends TestCase
         } else {
             self::assertSame(0, BillingOperation::count());
         }
+        $operation = Operation::sole();
+        $terminal = true;
+        self::assertSame('DISABLED', app(Instruments::class)->recover($operation)->status);
+        self::assertSame('succeeded', $operation->fresh()->status);
+        self::assertNull($operation->fresh()->lock_key);
         self::assertSame(1, count(array_filter($http->requests, fn ($request) => str_ends_with($request->getUri()->getPath(), '/disable'))));
         $this->expectException(EvidenceException::class);
         app(Instruments::class)->verified($this->customer, 'cst-one');
+    }
+
+    public static function disableResponses(): array
+    {
+        return ['response received' => [false], 'response lost' => [true]];
+    }
+
+    #[DataProvider('acknowledgedConsentActions')]
+    public function test_same_target_consent_acknowledgement_resolves_with_an_earlier_request_id(string $action, string $methodType): void
+    {
+        $instruments = app(Instruments::class);
+        $remote = $this->consent(['status' => 'REQUIRES_PAYMENT_METHOD', 'payment_method' => ['id' => 'mtd-one', 'type' => $methodType]]);
+        $http = $this->transport(function (RequestInterface $request) use (&$remote, $methodType): ResponseInterface {
+            if ($request->getMethod() === 'POST') {
+                $body = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);
+                $remote = [...$remote, 'status' => 'VERIFIED', 'updated_at' => '2026-11-11T09:01:00Z', 'metadata' => $body['metadata'] ?? []];
+
+                return FakeHttpClient::json([...$remote, 'request_id' => $body['request_id']]);
+            }
+
+            return FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method(['type' => $methodType]) : $remote);
+        });
+        $this->seedInstrument();
+        $result = match ($action) {
+            'verify' => $instruments->verify($this->customer, 'action', 'cst-one', 'mtd-one')->instrument,
+            'continue' => $instruments->continueVerification($this->customer, 'action', 'cst-one', ['type' => 'verify_micro_deposits', 'micro_deposit' => ['amounts' => ['0.01', '0.02']]])->instrument,
+            'update' => $instruments->update($this->customer, 'action', 'cst-one', ['example' => 'saved']),
+        };
+        $operation = Operation::sole();
+        self::assertSame('VERIFIED', $result->status);
+        self::assertSame('succeeded', $operation->status);
+        self::assertNull($operation->lock_key);
+        self::assertSame(1, count(array_filter($http->requests, fn (RequestInterface $request) => $request->getMethod() === 'POST'
+            && ! str_ends_with($request->getUri()->getPath(), '/login'))));
+    }
+
+    public static function acknowledgedConsentActions(): array
+    {
+        return [
+            'tokenized card verification' => ['verify', 'card'],
+            'microdeposit continuation' => ['continue', 'bacs_direct_debit'],
+            'metadata update' => ['update', 'card'],
+        ];
     }
 
     public function test_late_observation_cannot_replace_a_newer_projection_or_racing_revision(): void

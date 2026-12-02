@@ -83,6 +83,8 @@ class Refunds
                 fn () => app(Client::class)->sdk->payments()->refunds()->create([...$operation->intent, 'request_id' => $operation->request_id]),
                 fn (array $response) => $this->confirm($customer, $refund, $operation, $response['id']),
                 $check,
+                fn (string $code) => in_array($code, ['amount_above_limit', 'invalid_status_for_operation'], true)
+                    && $this->provesRejection($canonical, $operation),
             );
         } catch (ConcurrentObservationException|StaleObservationException) {
             // The preflight did not claim the write. Keep its original key available for retry.
@@ -92,6 +94,18 @@ class Refunds
             $this->operations->rejectPrepared($operation);
             throw $error;
         }
+    }
+
+    private function provesRejection(Intent $intent, Operation $operation): bool
+    {
+        foreach ($this->allRemote($intent) as $row) {
+            $requestId = Proof::identifier($row['request_id'] ?? null);
+            if ($requestId === null || $requestId === $operation->request_id) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function refundableAmount(Customer $customer, Intent $intent): string

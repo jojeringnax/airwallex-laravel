@@ -7,10 +7,12 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 use Closure;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Str;
+use Jojeringnax\Airwallex\Exception\ApiException;
 use Jojeringnax\Airwallex\Exception\ValidationException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
+use Jojeringnax\AirwallexLaravel\Exception\RejectedOperationException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
@@ -69,8 +71,12 @@ class Operations
         }
     }
 
-    /** @param Closure():array $write @param Closure(array,Operation):mixed $confirm */
-    public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null): mixed
+    /**
+     * @param  Closure():array  $write
+     * @param  Closure(array,Operation):mixed  $confirm
+     * @param  null|Closure(string):bool  $rejectionProof
+     */
+    public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null, ?Closure $rejectionProof = null): mixed
     {
         Database::assertOutsideTransaction();
         $this->context->assertModel($operation);
@@ -99,6 +105,9 @@ class Operations
             if (! is_string($remote['id'] ?? null) || $remote['id'] === '') {
                 throw new EvidenceException('Payments response has no resource identity.');
             }
+            if ($operation->target_id !== null) {
+                Proof::identity($remote, $operation->target_id, $this->context);
+            }
             // Persist identity before any further HTTP or interpretation of the result.
             if (in_array($operation->kind, ['intent.create', 'customer.create'], true)) {
                 // Recovery may have committed the original resource while the acknowledgement was in flight.
@@ -110,9 +119,6 @@ class Operations
                 $operation->refresh()->forceFill(['remote_id' => $remote['id']])->save();
             }
             app(CreationRetries::class)->assertCurrent($operation, $remote['id']);
-            if ($operation->target_id !== null && $remote['id'] !== $operation->target_id) {
-                throw new EvidenceException('Payments mutation response contradicts the original target.');
-            }
             $result = app(CommitGuard::class)->during(
                 fn () => app(CreationRetries::class)->assertCurrent($operation),
                 fn () => $confirm($remote, $operation),
@@ -123,6 +129,10 @@ class Operations
 
             return $result;
         } catch (Throwable $exception) {
+            if (! $responded && $exception instanceof ApiException && $rejectionProof !== null
+                && $this->recordRejection($operation, $exception, $rejectionProof)) {
+                throw new RejectedOperationException($operation->id, $exception->httpStatus(), $exception->providerCode());
+            }
             $definite = $exception instanceof ValidationException && ! $responded;
             try {
                 Operation::query()->whereKey($operation->id)->where('status', 'in_flight')->update([
@@ -139,12 +149,31 @@ class Operations
         }
     }
 
+    /** @param Closure(string):bool $proof */
+    private function recordRejection(Operation $operation, ApiException $error, Closure $proof): bool
+    {
+        $code = $error->providerCode();
+        if ($error->httpStatus() !== 400 || $code === null) {
+            return false;
+        }
+        try {
+            return $proof($code) && Operation::query()->whereKey($operation->id)->where('status', 'in_flight')->update([
+                'status' => 'failed', 'error_code' => 'provider_rejected', 'lock_key' => null,
+                'provider_http_status' => $error->httpStatus(), 'provider_error_code' => $code,
+            ]) === 1;
+        } catch (Throwable) {
+            // An unverified or unrecorded refusal retains the original reservation.
+            return false;
+        }
+    }
+
     public function succeed(Operation $operation): void
     {
         $this->context->assertModel($operation);
         app(CommitGuard::class)->assertMayCommit();
         app(CreationRetries::class)->assertCurrent($operation);
-        Operation::query()->whereKey($operation->id)->update(['status' => 'succeeded', 'lock_key' => null, 'error_code' => null]);
+        Operation::query()->whereKey($operation->id)->whereIn('status', ['in_flight', 'ambiguous', 'acknowledged'])
+            ->update(['status' => 'succeeded', 'lock_key' => null, 'error_code' => null]);
     }
 
     public static function validateKey(string $key): void

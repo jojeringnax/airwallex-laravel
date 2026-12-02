@@ -17,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OpenTransactionException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
+use Jojeringnax\AirwallexLaravel\Exception\RejectedOperationException;
 use Jojeringnax\AirwallexLaravel\Payments;
 use Jojeringnax\AirwallexLaravel\Payments\Amount;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
@@ -57,6 +58,8 @@ class PaymentsIntentTest extends TestCase
     private ?Closure $afterWrite = null;
 
     private ?Closure $writeAcknowledgement = null;
+
+    private ?array $writeError = null;
 
     private ?Closure $beforeRead = null;
 
@@ -108,6 +111,11 @@ class PaymentsIntentTest extends TestCase
                     ($this->afterWrite)($operation, $this->state);
                 }
                 $this->advance([]);
+                if ($this->writeError !== null) {
+                    [$httpStatus, $code] = $this->writeError;
+
+                    return FakeHttpClient::json(['code' => $code], $httpStatus);
+                }
             }
 
             $response = $request->getMethod() === 'POST' && $this->writeAcknowledgement !== null
@@ -401,18 +409,24 @@ class PaymentsIntentTest extends TestCase
         self::assertSame(3, $this->writes());
     }
 
-    public function test_customer_present_confirmation_and_pending_capture_hold_original_financial_identity(): void
+    #[DataProvider('captureAcknowledgements')]
+    public function test_customer_present_confirmation_and_pending_capture_hold_original_financial_identity(bool $createEcho): void
     {
         $intent = $this->payments->createIntent('create', 'order', '100', 'USD');
         // A revoked Consent does not detach an otherwise usable Method from an explicit CIT action.
         Instrument::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id,
             'remote_id' => 'revoked-consent', 'method_id' => 'method-owned', 'status' => 'VERIFIED', 'method_status' => 'CREATED', 'method_type' => 'card',
             'revoked_at' => now(), 'snapshot' => []]);
-        $this->afterWrite = function (Operation $operation, array &$state): void {
+        $createRequest = $this->state['request_id'];
+        $this->afterWrite = function (Operation $operation, array &$state) use ($createEcho, $createRequest): void {
             if ($operation->kind === 'intent.confirm') {
                 $state['status'] = 'REQUIRES_CAPTURE';
             } elseif ($operation->kind === 'intent.capture') {
                 $state['status'] = 'PENDING';
+                if ($createEcho) {
+                    $state['request_id'] = $createRequest;
+                    $this->writeAcknowledgement = fn (array $state): array => [...$state, 'captured_amount' => '40.00', 'status' => 'SUCCEEDED'];
+                }
             }
         };
         $terms = ['next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled'];
@@ -420,9 +434,15 @@ class PaymentsIntentTest extends TestCase
         $confirm = array_values(array_filter($this->requests, fn (RequestInterface $request) => str_ends_with($request->getUri()->getPath(), '/confirm')));
         self::assertSame($terms, json_decode((string) $confirm[0]->getBody(), true, flags: JSON_THROW_ON_ERROR)['payment_consent']);
         self::assertFalse($intent->paid());
-        $pending = $this->payments->captureIntent($intent, 'capture', '40');
+        try {
+            $pending = $this->payments->captureIntent($intent, 'capture', '40');
+            self::assertFalse($createEcho);
+        } catch (AmbiguousOperationException) {
+            self::assertTrue($createEcho);
+            $pending = $intent->fresh();
+        }
         $operation = Operation::where('action_key', 'capture')->firstOrFail();
-        self::assertSame('acknowledged', $operation->status);
+        self::assertSame($createEcho ? 'ambiguous' : 'acknowledged', $operation->status);
         self::assertNotNull($operation->lock_key);
         self::assertFalse($pending->paid());
         $writes = $this->writes();
@@ -438,6 +458,11 @@ class PaymentsIntentTest extends TestCase
         self::assertSame('succeeded', $operation->fresh()->status);
         self::assertNull($operation->fresh()->lock_key);
         self::assertSame($writes, $this->writes());
+    }
+
+    public static function captureAcknowledgements(): array
+    {
+        return ['action request' => [false], 'create request with same-target acknowledgement' => [true]];
     }
 
     #[DataProvider('lostResponseChoices')]
@@ -707,18 +732,70 @@ class PaymentsIntentTest extends TestCase
         self::assertTrue($this->payments->continueIntent($intent)->paid());
     }
 
-    public function test_cancellation_remains_reserved_until_positive_canonical_termination(): void
+    #[DataProvider('cancellationResponses')]
+    public function test_cancellation_remains_reserved_until_positive_canonical_termination(string $response, ?int $errorStatus = null): void
     {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
-        $pending = $this->payments->cancelIntent($intent, 'cancel');
+        $createRequest = $this->state['request_id'];
+        $this->afterWrite = function (Operation $operation, array &$state) use ($response, $createRequest): void {
+            if ($response === 'pending') {
+                return;
+            }
+            $state['request_id'] = $createRequest;
+            if ($response === 'lost') {
+                throw new RuntimeException('Synthetic lost cancellation response.');
+            }
+            if ($response === 'completed') {
+                $state['status'] = 'CANCELLED';
+            }
+        };
+        if ($errorStatus !== null) {
+            $this->writeError = [$errorStatus, $response === 'duplicate' ? 'duplicate_request' : 'invalid_status_for_operation'];
+        }
+        try {
+            $pending = $this->payments->cancelIntent($intent, 'cancel');
+            self::assertContains($response, ['pending', 'completed']);
+            self::assertSame($response === 'pending' ? 'REQUIRES_PAYMENT_METHOD' : 'CANCELLED', $pending->status);
+        } catch (AmbiguousOperationException) {
+            self::assertContains($response, ['lost', 'transient', 'duplicate']);
+        } catch (RejectedOperationException $error) {
+            self::assertSame('refused', $response);
+            self::assertSame('invalid_status_for_operation', $error->providerCode);
+        }
         $operation = Operation::where('action_key', 'cancel')->firstOrFail();
-        self::assertSame('acknowledged', $operation->status);
-        self::assertSame('REQUIRES_PAYMENT_METHOD', $pending->status);
+        self::assertSame(match ($response) {
+            'lost', 'transient', 'duplicate' => 'ambiguous',
+            'pending' => 'acknowledged',
+            'refused' => 'failed',
+            default => 'succeeded',
+        }, $operation->status);
+        if ($response === 'refused') {
+            self::assertNull($operation->lock_key);
+
+            return;
+        }
         $writes = $this->writes();
-        $this->advance(['status' => 'CANCELLED']);
+        $this->advance(['status' => 'CANCELLED', 'request_id' => $createRequest]);
         self::assertSame('CANCELLED', $this->payments->recoverIntent($operation->id)->status);
         self::assertSame('succeeded', $operation->fresh()->status);
+        self::assertNull($operation->fresh()->lock_key);
         self::assertSame($writes, $this->writes());
+    }
+
+    public static function cancellationResponses(): array
+    {
+        return [
+            'pending' => ['pending'],
+            'terminal acknowledgement' => ['completed'],
+            'lost response' => ['lost'],
+            'explicit refusal' => ['refused', 400],
+            'duplicate request' => ['duplicate', 400],
+            'request timeout' => ['transient', 408],
+            'conflict' => ['transient', 409],
+            'too early' => ['transient', 425],
+            'rate limit' => ['transient', 429],
+            'server error' => ['transient', 500],
+        ];
     }
 
     public function test_saved_card_claim_rechecks_revocation_after_canonical_preflight_without_a_charge(): void
@@ -926,6 +1003,8 @@ class PaymentsIntentTest extends TestCase
         string $attemptStatus,
         string $captured,
         bool $paid,
+        bool $method = false,
+        ?int $httpStatus = null,
     ): void {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
         Instrument::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id,
@@ -940,15 +1019,44 @@ class PaymentsIntentTest extends TestCase
             $state['captured_amount'] = $captured;
             $state['latest_payment_attempt'] = ['id' => 'attempt-new'];
         };
-        $result = $this->payments->confirmIntent($intent, 'saved-confirm', 'consent-owned');
+        if ($httpStatus !== null) {
+            $this->writeError = [$httpStatus, 'issuer_declined'];
+        }
+        try {
+            $result = $method
+                ? $this->payments->confirmIntentWithMethod($intent, 'saved-confirm', 'method-owned')
+                : $this->payments->confirmIntent($intent, 'saved-confirm', 'consent-owned');
+            self::assertNull($httpStatus);
+            self::assertSame($intentStatus, $result->status);
+            self::assertSame($paid, $result->paid());
+        } catch (RejectedOperationException $error) {
+            self::assertSame(400, $httpStatus);
+            self::assertSame('issuer_declined', $error->providerCode);
+            self::assertSame(400, $error->httpStatus);
+            $rejected = Operation::findOrFail($error->operationId);
+            self::assertSame('provider_rejected', $rejected->error_code);
+            self::assertSame('issuer_declined', $rejected->provider_error_code);
+            self::assertSame(400, $rejected->provider_http_status);
+        }
         $operation = Operation::query()->where('action_key', 'saved-confirm')->sole();
-        self::assertSame('attempt-new', $operation->confirmation_attempt_id);
-        self::assertSame('succeeded', $operation->status);
+        self::assertSame($httpStatus === null ? 'attempt-new' : null, $operation->confirmation_attempt_id);
+        self::assertSame($httpStatus === null ? 'succeeded' : 'failed', $operation->status);
         self::assertNull($operation->lock_key);
-        self::assertSame($intentStatus, $result->status);
-        self::assertSame($paid, $result->paid());
-        self::assertSame($captured, $this->payments->paymentAttempt($intent)?->capturedAmount);
+        $attempt = $this->payments->paymentAttempt($intent);
+        self::assertSame($attemptStatus, $attempt?->status);
+        self::assertSame($captured, $attempt?->capturedAmount);
         self::assertSame(2, $this->writes());
+        if ($httpStatus === 400) {
+            $this->writeError = null;
+            $this->attempts['next-attempt'] = [...$this->attempts['attempt-new'], 'id' => 'next-attempt', 'status' => 'AUTHORIZED'];
+            $this->afterWrite = function (Operation $operation, array &$state) use ($createRequest): void {
+                $state['request_id'] = $createRequest;
+                $state['status'] = 'REQUIRES_CAPTURE';
+                $state['latest_payment_attempt'] = ['id' => 'next-attempt'];
+            };
+            self::assertSame('REQUIRES_CAPTURE', $this->payments->confirmIntent($intent, 'next-confirm', 'consent-owned')->status);
+            self::assertSame(3, $this->writes());
+        }
     }
 
     public static function compatibleConfirmations(): array
@@ -956,6 +1064,9 @@ class PaymentsIntentTest extends TestCase
         return [
             'manual authorization' => ['REQUIRES_CAPTURE', 'AUTHORIZED', '0.00', false],
             'automatic capture before settlement' => ['SUCCEEDED', 'CAPTURE_REQUESTED', '10.00', true],
+            'customer-present Method authorization' => ['REQUIRES_CAPTURE', 'AUTHORIZED', '0.00', false, true],
+            'successful transport with failed attempt' => ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00', false],
+            'definite issuer refusal with failed attempt' => ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00', false, false, 400],
         ];
     }
 
