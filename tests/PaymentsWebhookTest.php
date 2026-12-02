@@ -304,7 +304,9 @@ class PaymentsWebhookTest extends TestCase
         self::assertSame('processed', $receipt->fresh()->status);
         self::assertSame('released', $operation->fresh()->status);
         self::assertSame(['RELEASED_UNRESOLVED_OPERATION'], $observed);
-        $migration = require __DIR__.'/../database/migrations/payments/2026_12_02_000002_add_payment_operation_release_audit.php';
+        $migrator = app('migrator');
+        $files = $migrator->getMigrationFiles($migrator->paths());
+        $migration = require $files['2026_12_02_000002_add_payment_operation_release_audit'];
         try {
             $migration->down();
             self::fail('Rolling back the migration erased the operator release audit.');
