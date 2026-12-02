@@ -54,7 +54,7 @@ final readonly class Payments
         return app(Instruments::class)->completeCardSetup($this->requiredCustomer(), $consentId, $paymentMethodId);
     }
 
-    /** Adopt the verified card saved by this owned, paid intent. */
+    /** Adopt the verified card whose Consent identifies this owned paid intent as the first payment. */
     public function completePaymentCardSetup(Intent $intent): ?Instrument
     {
         return app(Instruments::class)->completePaymentCardSetup($this->requiredCustomer(), $intent);
