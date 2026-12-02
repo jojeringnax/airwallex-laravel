@@ -62,6 +62,20 @@ Recurring batches skip Intents in `SUCCEEDED` or `CANCELLED`, Refunds in `SETTLE
 
 A consumer's new creation key cannot release an older unknown-ID creation. The consumer/operator must explicitly release that original operation if another attempt is authorized despite possible duplicates; no provider-absence claim is inferred. The [shared retry runbook](operations.md#retrying-an-unknown-creation) defines the encrypted audit, explicit `airwallex:allow-creation-retry --payments`, order/refund reservations and retained original request identity. Same-key mutation replay remains prohibited. A late signed original request locator produces a quarantined receipt and `PaymentObserved` classification `SUPERSEDED_CREATION_LOCATOR`, never a silently adopted current resource or financial completion. Monitor and service possible duplicates through explicitly authorized consumer workflows.
 
+## Releasing an unresolved Payments action
+
+Recover the original operation through canonical reads first. An authorized operator can explicitly release a held `ambiguous` or `acknowledged` confirm, capture, cancel or Consent action after a fresh read finds the owned Intent `SUCCEEDED` or `CANCELLED`, or the owned Consent `DISABLED`.
+
+```bash
+php artisan airwallex:release-operation LOCAL_OPERATION_ID --payments --actor=operator-id --reason=ticket-reference
+```
+
+Authorize the original operation and release decision before calling `Services\OperationReleases::release($operation, $actor, $reason)`. The release reads the existing target, preserves the original action and request IDs, and makes the reservation available for a separately authorized command. The encrypted `operation_release` records the actor, reason, time and terminal target evidence while the command outcome remains unknown. Repeating the release preserves the first audit and outbox observation `RELEASED_UNRESOLVED_OPERATION`. Late receipts can still update the known resource through canonical reads. Recovery skips the released operation.
+
+The supported release requires a terminal Intent or Consent and a completed dispatch phase. A failed or expired Attempt can leave a mutable Intent, so continue recovery for its original action. Customer profile updates require canonical confirmation of the original request or acknowledged intended fields. Use the creation retry workflow for unresolved creations.
+
+The audit migration can roll back while no release records exist. Once an operator releases an action, keep the migration installed to preserve its evidence.
+
 ## Owned payment disputes
 
 Subscribe to the selected-version `payment_dispute.*` events to track disputes on package-owned PaymentIntents. A canonical dispute links to an Intent directly or through a canonical Attempt read. The package verifies any supplied Attempt against the original Intent, requires an owned Intent in the configured account, and checks any supplied dispute customer against its local mapping. Unknown payments produce an ignored receipt. Contradictory account or payment ownership quarantines the receipt. The application handles dispute evidence, responses and business restrictions.

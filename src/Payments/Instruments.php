@@ -295,7 +295,7 @@ class Instruments
     {
         app(CreationRetries::class)->assertCurrent($operation, $operatorKnownId);
         $this->context->assertModel($operation);
-        if (! str_starts_with($operation->kind, 'consent.') || in_array($operation->status, ['prepared', 'failed'], true)) {
+        if (! str_starts_with($operation->kind, 'consent.') || ! in_array($operation->status, ['in_flight', 'ambiguous', 'acknowledged', 'succeeded'], true)) {
             throw new ConflictException('Only an attempted consent action can be recovered through reads.');
         }
         $customer = Customer::query()->findOrFail($operation->customer_id);

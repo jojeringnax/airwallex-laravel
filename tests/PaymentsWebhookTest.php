@@ -29,6 +29,8 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Receipt;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Refund;
 use Jojeringnax\AirwallexLaravel\Payments\Operations;
 use Jojeringnax\AirwallexLaravel\Payments\Receipts;
+use Jojeringnax\AirwallexLaravel\Payments\Recovery;
+use Jojeringnax\AirwallexLaravel\Services\OperationReleases;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
 use Jojeringnax\AirwallexLaravel\Tests\Support\TestDatabase;
 use Psr\Http\Client\ClientInterface;
@@ -251,6 +253,67 @@ class PaymentsWebhookTest extends TestCase
             self::assertFalse(Schema::hasTable('airwallex_webhook_receipts'));
         } else {
             self::assertSame(0, WebhookReceipt::count());
+        }
+    }
+
+    public function test_audited_release_waits_for_terminal_evidence_and_survives_late_signed_delivery(): void
+    {
+        $http = $this->transport();
+        $operation = app(Operations::class)->prepare($this->customer, 'uncertain-confirm', 'intent.confirm', [], $this->intent->remote_id);
+        $arguments = ['id' => $operation->id, '--payments' => true, '--actor' => 'operator', '--reason' => 'support ticket'];
+        $this->artisan('airwallex:release-operation', $arguments)->assertFailed();
+        $operation->forceFill(['status' => 'in_flight'])->save();
+        $this->artisan('airwallex:release-operation', $arguments)->assertFailed();
+        self::assertSame([], $http->requests);
+        $operation->forceFill(['status' => 'ambiguous'])->save();
+        $this->artisan('airwallex:release-operation', $arguments)->assertFailed();
+        self::assertNotNull($operation->fresh()->lock_key);
+
+        $this->state = [...$this->state, 'status' => 'SUCCEEDED', 'captured_amount' => '10.00', 'updated_at' => '2026-11-11T09:00:02Z'];
+        $this->artisan('airwallex:release-operation', $arguments)->assertSuccessful();
+        $originalRequestId = $operation->request_id;
+        $operation->refresh();
+        $audit = $operation->getAttribute('operation_release');
+        self::assertSame('operator', $audit['actor']);
+        self::assertSame('support ticket', $audit['reason']);
+        self::assertSame('SUCCEEDED', $audit['target_status']);
+        self::assertSame('unknown', $audit['outcome']);
+        self::assertSame($originalRequestId, $operation->request_id);
+        self::assertNull($operation->lock_key);
+        self::assertSame('released', $operation->status);
+        self::assertStringNotContainsString('support ticket', $operation->getRawOriginal('operation_release'));
+        self::assertArrayNotHasKey('operation_release', $operation->toArray());
+        self::assertFalse(app(Recovery::class)->query('operation')->whereKey($operation->id)->exists());
+
+        $replacement = app(Operations::class)->prepare($this->customer, 'new-command', 'intent.create', []);
+        $reads = count($http->requests);
+        app(OperationReleases::class)->release($operation, 'other-operator', 'duplicate release');
+        self::assertCount($reads, $http->requests);
+        self::assertSame($audit, $operation->fresh()->getAttribute('operation_release'));
+        self::assertNotNull($replacement->fresh()->lock_key);
+
+        $observed = [];
+        Event::listen(PaymentObserved::class, function (PaymentObserved $event) use (&$observed, $operation): void {
+            if ($event->resourceId === $operation->id) {
+                $observed[] = $event->payload['status'] ?? null;
+            }
+        });
+        $receipt = $this->postDelivery($this->body('late-released-confirm'));
+        $this->work('payment-receipts');
+        $this->work('payment-events');
+        self::assertSame('processed', $receipt->fresh()->status);
+        self::assertSame('released', $operation->fresh()->status);
+        self::assertSame(['RELEASED_UNRESOLVED_OPERATION'], $observed);
+        $migration = require __DIR__.'/../database/migrations/payments/2026_12_02_000002_add_payment_operation_release_audit.php';
+        try {
+            $migration->down();
+            self::fail('Rolling back the migration erased the operator release audit.');
+        } catch (ConflictException) {
+            self::assertTrue(Schema::hasColumn('airwallex_payment_operations', 'operation_release'));
+        }
+        self::assertSame($audit, $operation->fresh()->getAttribute('operation_release'));
+        foreach (array_slice($http->requests, 1) as $request) {
+            self::assertSame('GET', $request->getMethod());
         }
     }
 

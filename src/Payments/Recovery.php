@@ -104,7 +104,7 @@ class Recovery
         if ($row instanceof Operation && app(CreationRetries::class)->quarantined($row, $candidate)) {
             return true;
         }
-        if ($row instanceof Operation && in_array($row->status, ['succeeded', 'failed'], true)) {
+        if ($row instanceof Operation && in_array($row->status, ['succeeded', 'failed', 'released'], true)) {
             return true;
         }
         if ($row instanceof Operation && $row->status === 'prepared') {
