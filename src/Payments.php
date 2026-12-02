@@ -54,6 +54,12 @@ final readonly class Payments
         return app(Instruments::class)->completeCardSetup($this->requiredCustomer(), $consentId, $paymentMethodId);
     }
 
+    /** Adopt the verified card saved by this owned, paid intent. */
+    public function completePaymentCardSetup(Intent $intent): ?Instrument
+    {
+        return app(Instruments::class)->completePaymentCardSetup($this->requiredCustomer(), $intent);
+    }
+
     public function syncCustomer(string $actionKey, array $profile): Customer
     {
         return app(Customers::class)->sync($this->requiredCustomer(), $actionKey, $profile);

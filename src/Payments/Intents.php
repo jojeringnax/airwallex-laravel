@@ -234,7 +234,7 @@ class Intents
     public function confirmWithMethod(Customer $customer, Intent $intent, string $key, string $methodId, array $options = []): Intent
     {
         Database::assertOutsideTransaction();
-        $this->options($options, ['return_url', 'payment_method_options', 'device_data']);
+        $this->options($options, ['return_url', 'payment_method_options', 'device_data', 'payment_consent']);
         $customer = $this->confirmedCustomer($customer);
         if ($this->requiresInstrumentProof($key)) {
             app(Instruments::class)->observeMethod($customer, $methodId);

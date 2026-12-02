@@ -46,6 +46,8 @@ class PaymentsIntentTest extends TestCase
 
     private array $state = [];
 
+    private array $consentOverrides = [];
+
     private array $attempts = [];
 
     private array $requests = [];
@@ -82,7 +84,7 @@ class PaymentsIntentTest extends TestCase
                 return FakeHttpClient::json(['id' => 'method-owned', 'customer_id' => 'customer-payments', 'status' => 'CREATED', 'type' => 'card', 'updated_at' => '2026-11-11T12:00:00Z']);
             }
             if (str_contains($path, '/payment_consents/')) {
-                return FakeHttpClient::json(['id' => 'consent-owned', 'customer_id' => 'customer-payments', 'status' => 'VERIFIED', 'next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled', 'payment_method' => ['id' => 'method-owned', 'type' => 'card'], 'updated_at' => '2026-11-11T12:00:00Z']);
+                return FakeHttpClient::json(['id' => 'consent-owned', 'customer_id' => 'customer-payments', 'status' => 'VERIFIED', 'next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled', 'payment_method' => ['id' => 'method-owned', 'type' => 'card'], 'updated_at' => '2026-11-11T12:00:00Z', ...$this->consentOverrides]);
             }
             if ($request->getMethod() === 'GET' && $this->beforeRead !== null) {
                 ($this->beforeRead)();
@@ -351,6 +353,54 @@ class PaymentsIntentTest extends TestCase
         self::assertSame('100.00', $partial->amount); // Application still decides payable completion.
     }
 
+    public function test_a_paid_intent_only_adopts_the_card_that_it_saved(): void
+    {
+        $intent = $this->payments->createIntent('initial-create', 'order-with-card', '100', 'USD');
+        $this->advance(['status' => 'SUCCEEDED', 'captured_amount' => '100.00']);
+        self::assertNull($this->payments->completePaymentCardSetup($intent));
+        self::assertSame(0, Instrument::count());
+        self::assertSame(0, MethodObservation::count());
+
+        $this->advance(['payment_consent_id' => 'consent-owned']);
+        foreach ([
+            ['initial_payment_intent_id' => 'other-intent'],
+            ['initial_payment_intent_id' => $intent->remote_id, 'customer_id' => 'foreign-customer'],
+        ] as $override) {
+            $this->consentOverrides = $override;
+            try {
+                $this->payments->completePaymentCardSetup($intent);
+                self::fail('A Consent for a different payment or customer was adopted.');
+            } catch (OwnershipException) {
+                self::assertSame(0, Instrument::count());
+                self::assertSame(0, MethodObservation::count());
+            }
+        }
+
+        $this->consentOverrides = ['initial_payment_intent_id' => $intent->remote_id];
+        $card = $this->payments->completePaymentCardSetup($intent);
+        self::assertSame('consent-owned', $card?->remote_id);
+        self::assertSame('method-owned', $card->method_id);
+        self::assertSame('merchant', $card->next_triggered_by);
+        self::assertSame('unscheduled', $card->merchant_trigger_reason);
+        self::assertSame($intent->remote_id, $card->snapshot['consent']['initial_payment_intent_id']);
+        self::assertSame($card->id, $this->payments->completePaymentCardSetup($intent)->id);
+        self::assertSame(1, Instrument::count());
+        self::assertSame(1, $this->writes());
+
+        $this->afterWrite = static function (Operation $operation, array &$state): void {
+            if ($operation->kind === 'intent.create') {
+                $state['id'] = 'subsequent-intent';
+            } elseif ($operation->kind === 'intent.confirm') {
+                self::assertSame('consent-owned', $operation->intent['body']['payment_consent_id']);
+                $state['status'] = 'SUCCEEDED';
+                $state['captured_amount'] = '5.00';
+            }
+        };
+        $next = $this->payments->createIntent('next-create', 'different-order', '5', 'USD');
+        self::assertTrue($this->payments->confirmIntent($next, 'charge-once', $card->remote_id)->paid());
+        self::assertSame(3, $this->writes());
+    }
+
     public function test_customer_present_confirmation_and_pending_capture_hold_original_financial_identity(): void
     {
         $intent = $this->payments->createIntent('create', 'order', '100', 'USD');
@@ -365,7 +415,10 @@ class PaymentsIntentTest extends TestCase
                 $state['status'] = 'PENDING';
             }
         };
-        $intent = $this->payments->confirmIntentWithMethod($intent, 'confirm', 'method-owned');
+        $terms = ['next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled'];
+        $intent = $this->payments->confirmIntentWithMethod($intent, 'confirm', 'method-owned', ['payment_consent' => $terms]);
+        $confirm = array_values(array_filter($this->requests, fn (RequestInterface $request) => str_ends_with($request->getUri()->getPath(), '/confirm')));
+        self::assertSame($terms, json_decode((string) $confirm[0]->getBody(), true, flags: JSON_THROW_ON_ERROR)['payment_consent']);
         self::assertFalse($intent->paid());
         $pending = $this->payments->captureIntent($intent, 'capture', '40');
         $operation = Operation::where('action_key', 'capture')->firstOrFail();

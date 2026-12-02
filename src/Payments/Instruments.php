@@ -12,6 +12,7 @@ use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Models\Customer as BillingCustomer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\MethodObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\PaymentSource;
@@ -86,6 +87,23 @@ class Instruments
         }
 
         return $this->observe($this->customer($customer, enabled: true), $consentId, allowLink: true, expectedMethodId: $paymentMethodId);
+    }
+
+    /** Adopt the card whose Consent identifies this owned paid intent as its first payment. */
+    public function completePaymentCardSetup(Customer $customer, Intent $intent): ?Instrument
+    {
+        $customer = $this->customer($customer, enabled: true);
+        $intent = app(Intents::class)->reconcile($customer, $intent);
+        if (! $intent->paid()) {
+            throw new ConflictException('Saved card adoption requires a canonically paid intent.');
+        }
+        $consent = $intent->snapshot['payment_consent_id'] ?? null;
+        if ($consent === null) {
+            return null;
+        }
+        $consentId = Proof::identifier($consent) ?? throw new EvidenceException('Paid intent has an invalid Payment Consent identity.');
+
+        return $this->observe($customer, $consentId, allowLink: true, initialIntent: $intent);
     }
 
     /** Canonical Method-only notifications never invent a Consent state or billing source. */
@@ -359,7 +377,7 @@ class Instruments
         return $this->observe($customer, $id, operation: $operation, allowLink: $operation->kind === 'consent.create');
     }
 
-    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null, bool $requireMerchantAuthorization = false): Instrument
+    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null, bool $requireMerchantAuthorization = false, ?Intent $initialIntent = null): Instrument
     {
         $this->context->assertModel($customer);
         $before = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
@@ -389,6 +407,10 @@ class Instruments
                 throw new EvidenceException('Consent action is not canonically correlated to its original intent.');
             }
         }
+        $initialPaymentId = Proof::identifier($remote['initial_payment_intent_id'] ?? null);
+        if ($initialIntent !== null && ($initialPaymentId === null || $initialPaymentId !== $initialIntent->remote_id)) {
+            throw new OwnershipException('Consent does not identify this payment as its initial intent.');
+        }
         $methodId = $remote['payment_method']['id'] ?? null;
         if ($expectedMethodId !== null && $methodId !== $expectedMethodId) {
             throw new EvidenceException('Consent does not reference the expected Payment Method.');
@@ -398,13 +420,28 @@ class Instruments
             throw new EvidenceException('Consent and Payment Method types disagree.');
         }
 
-        return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization): Instrument {
-            $this->lockCustomer($customer, enabled: $expectedMethodId !== null);
+        return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization, $initialIntent, $initialPaymentId): Instrument {
+            $this->lockCustomer($customer, enabled: $expectedMethodId !== null || $initialIntent !== null);
+            if ($initialIntent !== null) {
+                $query = Intent::query()->whereKey($initialIntent->id);
+                $query->lockForUpdate();
+                $currentIntent = $query->firstOrFail();
+                $this->context->assertModel($currentIntent);
+                if ($currentIntent->customer_id !== $customer->id || $currentIntent->remote_id !== $initialIntent->remote_id
+                    || ! $currentIntent->paid() || ($currentIntent->snapshot['payment_consent_id'] ?? null) !== $id) {
+                    throw new ConflictException('Paid intent changed during saved card adoption.');
+                }
+            }
             $current = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($current !== null && ($current->customer_id !== $customer->id || $before === null || $current->revision !== $before->revision)) {
                 throw new ConflictException('Consent projection changed while its canonical reads were in flight.');
             }
-            $previousTime = $current?->getAttribute('snapshot')['consent']['updated_at'] ?? null;
+            $previousConsent = $current?->getAttribute('snapshot')['consent'] ?? [];
+            $retainedInitialId = $previousConsent['initial_payment_intent_id'] ?? null;
+            if ($retainedInitialId !== null && $initialPaymentId !== null && $retainedInitialId !== $initialPaymentId) {
+                throw new OwnershipException('Consent contradicts its retained initial intent.');
+            }
+            $previousTime = $previousConsent['updated_at'] ?? null;
             if (is_string($previousTime)) {
                 $order = Timestamp::compare($remote['updated_at'], $previousTime);
                 if ($order < 0) {
@@ -420,18 +457,22 @@ class Instruments
             }
             $instrument = $current ?? new Instrument([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $id,
                 'create_operation_id' => $operation?->kind === 'consent.create' ? $operation->id : null]);
+            $consentSnapshot = array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at']));
+            if ($initialIntent !== null || $retainedInitialId !== null) {
+                $consentSnapshot['initial_payment_intent_id'] = $initialPaymentId ?? $retainedInitialId;
+            }
             $instrument->forceFill(['status' => $remote['status'], 'method_id' => $methodId, 'method_status' => $method['status'] ?? null,
                 'method_type' => $method['type'] ?? ($remote['payment_method']['type'] ?? null),
                 'next_triggered_by' => $remote['next_triggered_by'] ?? null, 'merchant_trigger_reason' => $remote['merchant_trigger_reason'] ?? null,
                 'correlation_key' => $operation?->kind === 'consent.create'
                     ? $operation->intent['metadata'][self::MARKER]
                     : $instrument->getAttribute('correlation_key'),
-                'snapshot' => ['consent' => array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at'])),
+                'snapshot' => ['consent' => $consentSnapshot,
                     'method' => $method === null ? null : $this->methodSnapshot($method)],
                 'revision' => ($current->revision ?? 0) + 1, 'synced_at' => now()->utc()]);
             if ($requireMerchantAuthorization) {
                 $this->assertMerchantUsable($instrument, $method['updated_at'] ?? null);
-            } elseif ($expectedMethodId !== null) {
+            } elseif ($expectedMethodId !== null || $initialIntent !== null) {
                 $this->assertUsable($instrument, $method['updated_at'] ?? null);
             }
             $instrument->save();
