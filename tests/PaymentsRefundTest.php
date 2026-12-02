@@ -107,7 +107,10 @@ class PaymentsRefundTest extends TestCase
                 $remote = ['id' => $id, ...$operation->intent, 'request_id' => $operation->request_id,
                     'currency' => 'USD', 'status' => $this->nextStatus, 'updated_at' => $this->time(), 'client_secret' => 'SYNTHETIC-PRIVATE'];
                 $this->refunds[$id] = $remote;
-                $this->afterWrite?->__invoke($id);
+                $response = $this->afterWrite?->__invoke($id);
+                if ($response instanceof ResponseInterface) {
+                    return $response;
+                }
                 if ($this->timeoutWrite) {
                     throw new RuntimeException('Synthetic timeout after unknown provider write.');
                 }
@@ -473,21 +476,49 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(0, $this->writes());
     }
 
-    public function test_signed_refund_arriving_during_package_write_recovers_original_without_second_record(): void
+    #[DataProvider('overlappingRefundAcknowledgements')]
+    public function test_signed_refund_arriving_during_package_write_recovers_original_without_second_record(bool $refused): void
     {
         $this->nextStatus = 'ACCEPTED';
-        $this->afterWrite = function (string $id): void {
+        $recover = function (string $id): void {
             // The signed locator deliberately omits request_id. Only canonical GET can correlate it.
             $receipt = $this->signedRefund('during-original-write', $id, 'refund.accepted');
             self::assertSame('processed', $receipt->status);
             self::assertSame('package_initiated', Refund::sole()->origin());
             self::assertSame('succeeded', Operation::where('kind', 'refund.create')->sole()->status);
         };
-        $result = $this->payments->refundIntent($this->intent, 'original-package-refund', '30');
+        $this->afterWrite = function (string $id) use ($refused, $recover): ?ResponseInterface {
+            if ($refused) {
+                $this->pages = function () use ($id, $recover): array {
+                    $this->pages = null;
+                    $recover($id);
+
+                    return ['items' => [], 'has_more' => false];
+                };
+
+                return FakeHttpClient::json(['code' => 'amount_above_limit'], 400);
+            }
+            $recover($id);
+
+            return null;
+        };
+        try {
+            $result = $this->payments->refundIntent($this->intent, 'original-package-refund', '30');
+            self::assertFalse($refused);
+        } catch (AmbiguousOperationException $error) {
+            self::assertTrue($refused);
+            self::assertSame('succeeded', Operation::findOrFail($error->operationId)->status);
+            $result = $this->payments->recoverRefund($error->operationId);
+        }
         self::assertSame(Refund::sole()->id, $result->id);
         self::assertSame(1, $this->writes());
         self::assertSame(1, Observation::where('resource_type', 'airwallex_payment_refunds')->count());
         self::assertSame($result->id, $this->payments->reconcileRefunds($this->intent)[0]->id);
+    }
+
+    public static function overlappingRefundAcknowledgements(): array
+    {
+        return ['direct acknowledgement' => [false], 'refusal contradicts recovered refund' => [true]];
     }
 
     public function test_external_discovery_without_request_identity_waits_for_matching_package_refund_proof(): void

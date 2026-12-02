@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
@@ -50,7 +51,7 @@ class Refunds
                     throw new OwnershipException('Refund command is already associated with a different original payment.');
                 }
 
-                return [$operation, $refund];
+                return [$operation, $refund->refresh()];
             });
         } catch (QueryException) {
             throw new ConflictException('A concurrent refund holds the original payment reservation.');
@@ -84,7 +85,7 @@ class Refunds
                 fn (array $response) => $this->confirm($customer, $refund, $operation, $response['id']),
                 $check,
                 fn (string $code) => in_array($code, ['amount_above_limit', 'invalid_status_for_operation'], true)
-                    && $this->provesRejection($canonical, $operation),
+                    ? $this->rejectionGuard($canonical, $operation, $refund) : null,
             );
         } catch (ConcurrentObservationException|StaleObservationException) {
             // The preflight did not claim the write. Keep its original key available for retry.
@@ -96,16 +97,26 @@ class Refunds
         }
     }
 
-    private function provesRejection(Intent $intent, Operation $operation): bool
+    /** @return (Closure():bool)|null */
+    private function rejectionGuard(Intent $intent, Operation $operation, Refund $refund): ?Closure
     {
         foreach ($this->allRemote($intent) as $row) {
             $requestId = Proof::identifier($row['request_id'] ?? null);
             if ($requestId === null || $requestId === $operation->request_id) {
-                return false;
+                return null;
             }
         }
 
-        return true;
+        return function () use ($intent, $refund): bool {
+            $intents = Intent::query()->whereKey($intent->id);
+            $intents->lockForUpdate();
+            $currentIntent = $intents->firstOrFail();
+            $refunds = Refund::query()->whereKey($refund->id);
+            $refunds->lockForUpdate();
+            $current = $refunds->firstOrFail();
+
+            return $currentIntent->revision === $intent->revision && $current->revision === $refund->revision && $current->remote_id === null;
+        };
     }
 
     public function refundableAmount(Customer $customer, Intent $intent): string
@@ -203,14 +214,7 @@ class Refunds
             throw new OwnershipException('Refund recovery cannot replace its original recorded identity.');
         }
         try {
-            $result = $this->confirm($customer, $refund, $operation, $id);
-            if ($operation->remote_id === null) {
-                $operation->remote_id = $id;
-                $operation->save();
-            }
-            $this->operations->succeed($operation);
-
-            return $result;
+            return $this->confirm($customer, $refund, $operation, $id);
         } catch (Throwable $error) {
             throw new AmbiguousOperationException($operation->id, $error);
         }
@@ -238,8 +242,17 @@ class Refunds
             throw new EvidenceException('Canonical refund does not correlate to the original request and exact reserved amount.');
         }
 
-        return Database::connection()->transaction(function () use ($customer, $refund, $intent, $remote, $id): Refund {
+        return Database::connection()->transaction(function () use ($customer, $refund, $intent, $operation, $remote, $id): Refund {
             $this->lockCustomer($customer);
+            if ($operation !== null) {
+                $operations = Operation::query()->whereKey($operation->id);
+                $operations->lockForUpdate();
+                $operation = $operations->firstOrFail();
+                if (! in_array($operation->status, ['in_flight', 'ambiguous', 'acknowledged', 'succeeded'], true)
+                    || ($operation->remote_id !== null && $operation->remote_id !== $id)) {
+                    throw new ConflictException('Refund operation changed during canonical observation.', $operation->id);
+                }
+            }
             [, $current, $currentIntent] = $this->owned($customer, $refund);
             if ($current->remote_id !== null && $current->remote_id !== $id) {
                 throw new ConflictException('Refund identity changed during canonical observation.');
@@ -248,7 +261,15 @@ class Refunds
                 throw new ConcurrentObservationException('Refund or its original payment changed during canonical observation.');
             }
 
-            return $this->project($current, $currentIntent, $remote);
+            $projected = $this->project($current, $currentIntent, $remote);
+            if ($operation !== null) {
+                if ($operation->remote_id === null) {
+                    $operation->forceFill(['remote_id' => $id])->save();
+                }
+                $this->operations->succeed($operation);
+            }
+
+            return $projected;
         });
     }
 

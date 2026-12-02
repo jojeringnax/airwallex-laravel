@@ -90,7 +90,7 @@ class PaymentsIntentTest extends TestCase
                 return FakeHttpClient::json(['id' => 'consent-owned', 'customer_id' => 'customer-payments', 'status' => 'VERIFIED', 'next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled', 'payment_method' => ['id' => 'method-owned', 'type' => 'card'], 'updated_at' => '2026-11-11T12:00:00Z', ...$this->consentOverrides]);
             }
             if ($request->getMethod() === 'GET' && $this->beforeRead !== null) {
-                ($this->beforeRead)();
+                ($this->beforeRead)($request);
             }
             if ($request->getMethod() === 'GET' && str_ends_with($path, '/pa/payment_intents')) {
                 parse_str($request->getUri()->getQuery(), $query);
@@ -944,7 +944,7 @@ class PaymentsIntentTest extends TestCase
         $createRequest = $this->state['request_id'];
         $this->attempts['attempt-new'] = ['id' => 'attempt-new', 'payment_intent_id' => 'intent-owned',
             'status' => match ($scenario) {
-                'failed_attempt' => 'FAILED',
+                'failed_attempt', 'refusal_race' => 'FAILED',
                 'challenged_attempt' => 'AUTHENTICATION_REDIRECTED',
                 'contradictory_capture' => 'CAPTURE_REQUESTED',
                 default => 'AUTHORIZED',
@@ -953,7 +953,11 @@ class PaymentsIntentTest extends TestCase
             'payment_consent_id' => 'consent-owned', 'payment_method' => ['id' => $scenario === 'foreign_method' ? 'other-method' : 'method-owned']];
         $this->afterWrite = function (Operation $operation, array &$state) use ($createRequest, $scenario): void {
             $state['request_id'] = $scenario === 'contradictory_request' ? 'different-request' : $createRequest;
-            $state['status'] = $scenario === 'contradictory_capture' ? 'SUCCEEDED' : 'REQUIRES_CAPTURE';
+            $state['status'] = match ($scenario) {
+                'contradictory_capture' => 'SUCCEEDED',
+                'refusal_race' => 'REQUIRES_PAYMENT_METHOD',
+                default => 'REQUIRES_CAPTURE',
+            };
             $state['captured_amount'] = $scenario === 'contradictory_capture' ? '10.00' : '0.00';
             $state['latest_payment_attempt'] = ['id' => 'attempt-new'];
             if ($scenario === 'lost_response') {
@@ -970,6 +974,17 @@ class PaymentsIntentTest extends TestCase
 
             return $ack;
         };
+        if ($scenario === 'refusal_race') {
+            $this->writeError = [400, 'issuer_declined'];
+            $this->beforeRead = function (RequestInterface $request) use ($intent): void {
+                if (! str_ends_with($request->getUri()->getPath(), '/payment_attempts/attempt-new')) {
+                    return;
+                }
+                $this->beforeRead = null;
+                $this->advance(['status' => 'REQUIRES_CAPTURE', 'latest_payment_attempt' => ['id' => 'later-attempt']]);
+                self::assertSame('REQUIRES_CAPTURE', $this->payments->continueIntent($intent)->status);
+            };
+        }
         try {
             $this->payments->confirmIntent($intent, 'saved-confirm', 'consent-owned');
             self::fail('Prior Create identity falsely confirmed a saved-card write.');
@@ -977,10 +992,10 @@ class PaymentsIntentTest extends TestCase
             $operation = Operation::findOrFail($exception->operationId);
         }
         self::assertSame('ambiguous', $operation->status);
-        self::assertSame('REQUIRES_PAYMENT_METHOD', $intent->fresh()->status);
-        self::assertSame($scenario === 'lost_response' ? null : $intent->remote_id, $operation->remote_id);
+        self::assertSame($scenario === 'refusal_race' ? 'REQUIRES_CAPTURE' : 'REQUIRES_PAYMENT_METHOD', $intent->fresh()->status);
+        self::assertSame(in_array($scenario, ['lost_response', 'refusal_race'], true) ? null : $intent->remote_id, $operation->remote_id);
         self::assertSame($scenario === 'another_attempt' ? 'attempt-unrelated'
-            : (in_array($scenario, ['missing_attempt', 'lost_response'], true) ? null : 'attempt-new'), $operation->confirmation_attempt_id);
+            : (in_array($scenario, ['missing_attempt', 'lost_response', 'refusal_race'], true) ? null : 'attempt-new'), $operation->confirmation_attempt_id);
         $writes = $this->writes();
         try {
             $this->payments->recoverIntent($operation->id);
@@ -994,7 +1009,7 @@ class PaymentsIntentTest extends TestCase
     public static function unprovenConfirmations(): array
     {
         return [['missing_attempt'], ['foreign_method'], ['another_attempt'], ['lost_response'], ['contradictory_request'],
-            ['failed_attempt'], ['challenged_attempt'], ['contradictory_capture']];
+            ['failed_attempt'], ['challenged_attempt'], ['contradictory_capture'], ['refusal_race']];
     }
 
     #[DataProvider('compatibleConfirmations')]

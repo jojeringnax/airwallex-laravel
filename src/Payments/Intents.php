@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
+use Closure;
 use Illuminate\Database\QueryException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
@@ -410,7 +411,7 @@ class Intents
                         ]])->save();
                     }
                 },
-                fn (string $code) => $this->provesRejection($customer, $canonical, $operation, $code),
+                fn (string $code) => $this->rejectionGuard($customer, $canonical, $operation, $code),
             );
         } catch (EvidenceException|ConflictException $exception) {
             $this->operations->rejectPrepared($operation);
@@ -490,7 +491,8 @@ class Intents
             && ($attempt->methodId === null || $attempt->methodId === $methodId);
     }
 
-    private function provesRejection(Customer $customer, Intent $before, Operation $operation, string $code): bool
+    /** @return (Closure():bool)|null */
+    private function rejectionGuard(Customer $customer, Intent $before, Operation $operation, string $code): ?Closure
     {
         // These are documented Payments refusals for the specific write, excluding transient and duplicate responses.
         $allowed = match ($operation->kind) {
@@ -500,27 +502,33 @@ class Intents
             default => [],
         };
         if (! in_array($code, $allowed, true)) {
-            return false;
+            return null;
         }
         $current = $this->reconcile($customer, $before);
+        $unchanged = function () use ($current): bool {
+            $query = Intent::query()->whereKey($current->id);
+            $query->lockForUpdate();
+
+            return $query->firstOrFail()->revision === $current->revision;
+        };
         if ($operation->kind === 'intent.cancel') {
-            return $current->status !== 'CANCELLED';
+            return $current->status !== 'CANCELLED' ? $unchanged : null;
         }
         if ($current->captured_amount !== $before->captured_amount || $current->status === 'CANCELLED') {
-            return false;
+            return null;
         }
         if ($operation->kind !== 'intent.confirm') {
-            return true;
+            return $unchanged;
         }
         if ($current->status !== 'REQUIRES_PAYMENT_METHOD' || $operation->confirmation_baseline === null) {
-            return false;
+            return null;
         }
         if ($this->latestAttemptId($current->snapshot) === $operation->confirmation_baseline['attempt_id']) {
-            return true;
+            return $unchanged;
         }
         $attempt = $this->readAttempt($current);
 
-        return $attempt?->status === 'FAILED' && $this->matchesConfirmationInstrument($attempt, $operation);
+        return $attempt?->status === 'FAILED' && $this->matchesConfirmationInstrument($attempt, $operation) ? $unchanged : null;
     }
 
     private function confirm(Customer $customer, Intent $intent, Operation $operation, string $id, bool $recoveredCreation = false): Intent

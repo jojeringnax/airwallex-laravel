@@ -74,7 +74,7 @@ class Operations
     /**
      * @param  Closure():array  $write
      * @param  Closure(array,Operation):mixed  $confirm
-     * @param  null|Closure(string):bool  $rejectionProof
+     * @param  null|Closure(string):(Closure():bool|null)  $rejectionProof
      */
     public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null, ?Closure $rejectionProof = null): mixed
     {
@@ -109,7 +109,7 @@ class Operations
                 Proof::identity($remote, $operation->target_id, $this->context);
             }
             // Persist identity before any further HTTP or interpretation of the result.
-            if (in_array($operation->kind, ['intent.create', 'customer.create'], true)) {
+            if (in_array($operation->kind, ['intent.create', 'customer.create', 'refund.create'], true)) {
                 // Recovery may have committed the original resource while the acknowledgement was in flight.
                 Operation::query()->whereKey($operation->id)->whereNull('remote_id')->update(['remote_id' => $remote['id']]);
                 if ($operation->refresh()->remote_id !== $remote['id']) {
@@ -149,7 +149,7 @@ class Operations
         }
     }
 
-    /** @param Closure(string):bool $proof */
+    /** @param Closure(string):(Closure():bool|null) $proof */
     private function recordRejection(Operation $operation, ApiException $error, Closure $proof): bool
     {
         $code = $error->providerCode();
@@ -157,10 +157,30 @@ class Operations
             return false;
         }
         try {
-            return $proof($code) && Operation::query()->whereKey($operation->id)->where('status', 'in_flight')->update([
-                'status' => 'failed', 'error_code' => 'provider_rejected', 'lock_key' => null,
-                'provider_http_status' => $error->httpStatus(), 'provider_error_code' => $code,
-            ]) === 1;
+            $unchanged = $proof($code);
+            if ($unchanged === null) {
+                return false;
+            }
+
+            return Database::connection()->transaction(function () use ($operation, $error, $code, $unchanged): bool {
+                app(CommitGuard::class)->assertMayCommit();
+                $customers = Customer::query()->whereKey($operation->customer_id);
+                $customers->lockForUpdate();
+                $customer = $customers->firstOrFail();
+                $this->context->assertModel($customer);
+                $operations = Operation::query()->whereKey($operation->id);
+                $operations->lockForUpdate();
+                $current = $operations->firstOrFail();
+                if ($current->status !== 'in_flight' || $current->remote_id !== null || ! $unchanged()) {
+                    return false;
+                }
+                $current->forceFill([
+                    'status' => 'failed', 'error_code' => 'provider_rejected', 'lock_key' => null,
+                    'provider_http_status' => $error->httpStatus(), 'provider_error_code' => $code,
+                ])->save();
+
+                return true;
+            });
         } catch (Throwable) {
             // An unverified or unrecorded refusal retains the original reservation.
             return false;
