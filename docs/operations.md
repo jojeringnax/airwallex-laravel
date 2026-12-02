@@ -6,9 +6,9 @@ Use the [qualified database prerequisites](compatibility.md) for web, scheduler 
 
 ## Database connection and transaction boundaries
 
-By default, the package uses Laravel's default database connection. Invoke Payments mutations after the application transaction commits. A journaled Payments mutation raises `OpenTransactionException` before storing a command or calling Airwallex when the package connection is already in a transaction.
+By default, the package uses Laravel's default database connection. Invoke Payments mutations after the application transaction commits. A journaled Payments mutation raises `OpenTransactionException` before storing a command or calling Airwallex when the package connection is already in a transaction. Billing dispatch applies the same guard before provider mutation. Retry a prepared Billing command with its original action key after the transaction ends.
 
-To issue a Payments mutation while a transaction is open on another connection, define a dedicated Laravel database connection and select its name with `AIRWALLEX_DB_CONNECTION` (`airwallex.database.connection`). This connection stores the Billing and Payments journals, projections, receipts, outbox and sweep progress. Configure the same connection in web processes, workers and scheduled commands. If you also use database-backed queues or cache, configure their Laravel connections separately.
+To issue a Payments mutation while a transaction is open on another connection, define a dedicated Laravel database connection and select its name with `AIRWALLEX_DB_CONNECTION` (`airwallex.database.connection`). This connection stores the Billing and Payments journals, projections, receipts, outbox and sweep progress. Configure the same connection in web processes, workers and scheduled commands. Database-backed queues and cache have their own Laravel connection settings. Point a database-backed queue at a connection outside the host transaction if its job insert must survive a host rollback.
 
 Apply migrations on the selected connection so the Laravel migration ledger and package tables share a database. When the selected connection uses a separate database, scope the command to the package paths so it excludes application migrations. The following command uses the Payments-only migration profile and a connection named `airwallex`.
 
