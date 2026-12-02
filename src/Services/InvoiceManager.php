@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\Airwallex\Resource\Billing;
 use Jojeringnax\Airwallex\Resource\Billing\Transactions;
@@ -18,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\InvoiceTransaction;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Pages;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
@@ -223,7 +223,7 @@ class InvoiceManager
     /** @param list<array<array-key,mixed>> $remotes @return Collection<int,Invoice> */
     private function observed(Customer|Subscription $owner, array $remotes): Collection
     {
-        return DB::transaction(function () use ($owner, $remotes): Collection {
+        return Database::connection()->transaction(function () use ($owner, $remotes): Collection {
             $this->commitGuard->assertMayCommit();
             // Recheck the current configured database owner after all remote I/O.
             [$customer, $subscription] = $this->owner($owner);

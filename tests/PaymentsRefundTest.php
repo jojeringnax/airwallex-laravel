@@ -10,9 +10,11 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
+use Jojeringnax\AirwallexLaravel\Exception\RejectedOperationException;
 use Jojeringnax\AirwallexLaravel\Payments;
 use Jojeringnax\AirwallexLaravel\Payments\Amount;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
@@ -74,6 +76,7 @@ class PaymentsRefundTest extends TestCase
         $this->payments = Payments::for($owner);
         $this->customer = Customer::create([...app(Context::class)->attributes(), 'billable_type' => $owner->getMorphClass(), 'billable_id' => $owner->id, 'merchant_customer_id' => 'merchant', 'remote_id' => 'customer-payments']);
         $operation = app(Operations::class)->prepare($this->customer, 'original-payment', 'intent.create', ['amount' => '100.00']);
+        $operation->forceFill(['status' => 'in_flight'])->save();
         app(Operations::class)->succeed($operation);
         $this->payment = ['id' => 'intent-owned', 'customer_id' => $this->customer->remote_id, 'merchant_order_id' => 'order-original',
             'amount' => '100.00', 'currency' => 'USD', 'status' => 'SUCCEEDED', 'captured_amount' => '100.00', 'updated_at' => '2026-11-11T12:00:00Z'];
@@ -96,12 +99,18 @@ class PaymentsRefundTest extends TestCase
             if ($request->getMethod() === 'POST') {
                 $operation = Operation::where('kind', 'refund.create')->where('status', 'in_flight')->firstOrFail();
                 self::assertSame($operation->intent['amount'], Refund::where('operation_id', $operation->id)->firstOrFail()->amount);
-                $this->onWrite?->__invoke();
+                $response = $this->onWrite?->__invoke();
+                if ($response instanceof ResponseInterface) {
+                    return $response;
+                }
                 $id = 'refund-'.(count($this->refunds) + 1);
                 $remote = ['id' => $id, ...$operation->intent, 'request_id' => $operation->request_id,
                     'currency' => 'USD', 'status' => $this->nextStatus, 'updated_at' => $this->time(), 'client_secret' => 'SYNTHETIC-PRIVATE'];
                 $this->refunds[$id] = $remote;
-                $this->afterWrite?->__invoke($id);
+                $response = $this->afterWrite?->__invoke($id);
+                if ($response instanceof ResponseInterface) {
+                    return $response;
+                }
                 if ($this->timeoutWrite) {
                     throw new RuntimeException('Synthetic timeout after unknown provider write.');
                 }
@@ -230,19 +239,30 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(2, $this->writes());
     }
 
-    public function test_returned_id_is_durable_before_readback_failure_and_known_recovery_never_posts_again(): void
+    #[DataProvider('refundRecoveryFailures')]
+    public function test_recovery_correlates_original_refund_without_another_request(bool $lostResponse): void
     {
-        $this->failRead = true;
+        $this->timeoutWrite = $lostResponse;
+        $this->failRead = ! $lostResponse;
         try {
             $this->payments->refundIntent($this->intent, 'read-failure', '20');
             self::fail('Failed confirmation was treated as complete.');
         } catch (AmbiguousOperationException) {
             $operation = Operation::where('action_key', 'read-failure')->firstOrFail();
-            self::assertSame('refund-1', $operation->remote_id);
+            self::assertSame($lostResponse ? null : 'refund-1', $operation->remote_id);
+            self::assertSame($operation->id, $this->payments->refundOperationId('read-failure'));
         }
-        $refund = $this->payments->refundIntent($this->intent, 'read-failure', '20');
+        $refund = $lostResponse
+            ? $this->payments->recoverRefund($operation->id, 'refund-1')
+            : $this->payments->refundIntent($this->intent, 'read-failure', '20');
         self::assertSame('refund-1', $refund->remote_id);
+        self::assertSame($operation->id, Observation::where('resource_id', $refund->id)->sole()->payload['operation_id']);
         self::assertSame(1, $this->writes());
+    }
+
+    public static function refundRecoveryFailures(): array
+    {
+        return ['missing create response' => [true], 'failed readback after acknowledgement' => [false]];
     }
 
     public function test_canonical_accepted_and_settled_observations_have_one_financial_identity_and_reject_stale_reads(): void
@@ -273,17 +293,40 @@ class PaymentsRefundTest extends TestCase
         $this->payments->refundIntent($this->intent, 'must-not-release', '1');
     }
 
-    public function test_known_failure_is_not_completion_and_only_a_new_explicit_action_may_use_its_released_capacity(): void
+    #[DataProvider('refundFailures')]
+    public function test_known_failure_is_not_completion_and_only_a_new_explicit_action_may_use_its_released_capacity(bool $refused): void
     {
         $this->nextStatus = 'FAILED';
-        $failed = $this->payments->refundIntent($this->intent, 'failed', '40');
-        self::assertFalse($failed->completed());
+        if ($refused) {
+            $this->onWrite = fn (): ResponseInterface => FakeHttpClient::json(['code' => 'amount_above_limit'], 400);
+        }
+        try {
+            $failed = $this->payments->refundIntent($this->intent, 'failed', '40');
+            self::assertFalse($refused);
+            self::assertFalse($failed->completed());
+        } catch (RejectedOperationException $error) {
+            self::assertTrue($refused);
+            self::assertSame('amount_above_limit', $error->providerCode);
+            self::assertSame('failed', Operation::findOrFail($error->operationId)->status);
+            self::assertNull(Operation::findOrFail($error->operationId)->lock_key);
+        }
         self::assertSame('100.00', $this->payments->refundableAmount($this->intent));
-        $this->payments->refundIntent($this->intent, 'failed', '40');
+        try {
+            $this->payments->refundIntent($this->intent, 'failed', '40');
+            self::assertFalse($refused);
+        } catch (ConflictException) {
+            self::assertTrue($refused);
+        }
         self::assertSame(1, $this->writes());
         $this->nextStatus = 'RECEIVED';
+        $this->onWrite = null;
         $this->payments->refundIntent($this->intent, 'separate-authorized-action', '40');
         self::assertSame(2, $this->writes());
+    }
+
+    public static function refundFailures(): array
+    {
+        return ['canonical failed refund' => [false], 'explicit request refusal' => [true]];
     }
 
     #[DataProvider('unprovablePages')]
@@ -317,11 +360,35 @@ class PaymentsRefundTest extends TestCase
         try {
             $this->payments->refundIntent($this->intent, 'uncaptured', '1');
             self::fail('Authorization was treated as captured cash.');
-        } catch (ConflictException) {
+        } catch (ConflictException $error) {
+            self::assertNotInstanceOf(ConcurrentObservationException::class, $error);
             self::assertSame(0, $this->writes());
         }
         $this->expectException(ConflictException::class);
         $this->payments->refundIntent($this->intent, 'override', '1', ['payment_intent_id' => 'foreign']);
+    }
+
+    public function test_refund_retries_the_original_prepared_key_after_a_revision_race(): void
+    {
+        $this->pages = function (): array {
+            Intent::query()->whereKey($this->intent->id)->increment('revision');
+
+            return ['items' => [], 'has_more' => false];
+        };
+        try {
+            $this->payments->refundIntent($this->intent, 'revision-race', '1');
+            self::fail('A refund was sent from a superseded observation.');
+        } catch (ConcurrentObservationException $error) {
+            $operation = Operation::query()->where('action_key', 'revision-race')->firstOrFail();
+            self::assertSame($operation->id, $error->operationId);
+            self::assertSame('prepared', $operation->status);
+            self::assertSame(0, $this->writes());
+        }
+
+        $this->pages = null;
+        $refund = $this->payments->refundIntent($this->intent, 'revision-race', '1');
+        self::assertSame($operation->id, $refund->operation_id);
+        self::assertSame(1, $this->writes());
     }
 
     public function test_exact_unsigned_reservation_subtraction_borrows_without_floats(): void
@@ -359,6 +426,9 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(['RECEIVED', 'ACCEPTED', 'SETTLED'], $observations->pluck('payload.status')->all());
         self::assertSame(['refund/dashboard-partial'], $observations->pluck('payload.financial_identity')->unique()->values()->all());
         self::assertSame(['provider_created'], $observations->pluck('payload.origin')->unique()->values()->all());
+        foreach ($observations as $observation) {
+            self::assertArrayNotHasKey('operation_id', $observation->payload);
+        }
         self::assertSame(1, Refund::count());
         self::assertSame(0, $this->writes());
     }
@@ -406,21 +476,49 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(0, $this->writes());
     }
 
-    public function test_signed_refund_arriving_during_package_write_recovers_original_without_second_record(): void
+    #[DataProvider('overlappingRefundAcknowledgements')]
+    public function test_signed_refund_arriving_during_package_write_recovers_original_without_second_record(bool $refused): void
     {
         $this->nextStatus = 'ACCEPTED';
-        $this->afterWrite = function (string $id): void {
+        $recover = function (string $id): void {
             // The signed locator deliberately omits request_id. Only canonical GET can correlate it.
             $receipt = $this->signedRefund('during-original-write', $id, 'refund.accepted');
             self::assertSame('processed', $receipt->status);
             self::assertSame('package_initiated', Refund::sole()->origin());
             self::assertSame('succeeded', Operation::where('kind', 'refund.create')->sole()->status);
         };
-        $result = $this->payments->refundIntent($this->intent, 'original-package-refund', '30');
+        $this->afterWrite = function (string $id) use ($refused, $recover): ?ResponseInterface {
+            if ($refused) {
+                $this->pages = function () use ($id, $recover): array {
+                    $this->pages = null;
+                    $recover($id);
+
+                    return ['items' => [], 'has_more' => false];
+                };
+
+                return FakeHttpClient::json(['code' => 'amount_above_limit'], 400);
+            }
+            $recover($id);
+
+            return null;
+        };
+        try {
+            $result = $this->payments->refundIntent($this->intent, 'original-package-refund', '30');
+            self::assertFalse($refused);
+        } catch (AmbiguousOperationException $error) {
+            self::assertTrue($refused);
+            self::assertSame('succeeded', Operation::findOrFail($error->operationId)->status);
+            $result = $this->payments->recoverRefund($error->operationId);
+        }
         self::assertSame(Refund::sole()->id, $result->id);
         self::assertSame(1, $this->writes());
         self::assertSame(1, Observation::where('resource_type', 'airwallex_payment_refunds')->count());
         self::assertSame($result->id, $this->payments->reconcileRefunds($this->intent)[0]->id);
+    }
+
+    public static function overlappingRefundAcknowledgements(): array
+    {
+        return ['direct acknowledgement' => [false], 'refusal contradicts recovered refund' => [true]];
     }
 
     public function test_external_discovery_without_request_identity_waits_for_matching_package_refund_proof(): void

@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Services;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
@@ -12,6 +11,7 @@ use Jojeringnax\AirwallexLaravel\Invoice;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
@@ -130,7 +130,7 @@ class FirstChargeDiscountEvidence extends FreePeriodEvidence
             || CanonicalJson::encode(array_intersect_key($data, $fields)) !== CanonicalJson::encode(array_intersect_key($final->toArray(), $fields))) {
             throw new EvidenceException('Invoice financial evidence changed during complete attribution reads.');
         }
-        DB::transaction(function () use ($original, $subscription, $final): void {
+        Database::connection()->transaction(function () use ($original, $subscription, $final): void {
             app(CommitGuard::class)->assertMayCommit();
             ModelRegistry::query('customer')->whereKey($original->customer_id)->lockForUpdate()->firstOrFail();
             $customer = ModelRegistry::query('customer')->findOrFail($original->customer_id);

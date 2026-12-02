@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Services;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Exception\ProtocolException;
 use Jojeringnax\Airwallex\Webhook\WebhookEvent;
 use Jojeringnax\AirwallexLaravel\BillingContext;
@@ -15,6 +14,7 @@ use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Models\WebhookReceipt;
 use Jojeringnax\AirwallexLaravel\Support\BillingWebhookEnvelope;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 
 class BillingWebhookProcessor
@@ -60,7 +60,7 @@ class BillingWebhookProcessor
     public function recordOutcome(WebhookReceipt $receipt, ReceiptOutcome $outcome): void
     {
         $this->context->assertModel($receipt);
-        if (DB::transactionLevel() < 1 || ! in_array($outcome->status, ['processed', 'ignored', 'quarantined'], true)) {
+        if (Database::connection()->transactionLevel() < 1 || ! in_array($outcome->status, ['processed', 'ignored', 'quarantined'], true)) {
             throw new ConflictException('Webhook outcomes require transactional terminal receipt finalization.');
         }
         $outbox = app(Outbox::class);

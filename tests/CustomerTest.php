@@ -18,6 +18,7 @@ use Jojeringnax\AirwallexLaravel\Billable;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
+use Jojeringnax\AirwallexLaravel\Exception\OpenTransactionException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
@@ -68,7 +69,17 @@ class CustomerTest extends TestCase
             }
         });
         $recipe = require __DIR__.'/../examples/create-customer.php';
-        $customer = $recipe($team, 'create-team', ['nickname' => '', 'metadata' => (object) ['0' => 'zero']]);
+        $profile = ['nickname' => '', 'metadata' => (object) ['0' => 'zero']];
+        DB::transaction(function () use ($recipe, $team, $profile, $http): void {
+            try {
+                $recipe($team, 'create-team', $profile);
+                self::fail('An open package database transaction must reject Billing dispatch.');
+            } catch (OpenTransactionException) {
+                self::assertSame([], $http->requests);
+                self::assertSame('prepared', Operation::sole()->status);
+            }
+        });
+        $customer = $recipe($team, 'create-team', $profile);
         self::assertSame('Customer-A', $customer->remote_id);
         self::assertSame($team->id, $customer->billable_id);
         $body = json_decode((string) $http->requests[1]->getBody(), true, flags: JSON_THROW_ON_ERROR);

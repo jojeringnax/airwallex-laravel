@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
@@ -13,6 +12,7 @@ use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Models\Customer as BillingCustomer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\MethodObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\PaymentSource;
@@ -20,6 +20,7 @@ use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\SourceManager;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 use Throwable;
@@ -32,6 +33,7 @@ class Instruments
 
     public function createSetup(Customer $customer, string $key, array $options = []): BrowserSetup
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customer($customer);
         if (array_diff(array_keys($options), ['next_triggered_by', 'merchant_trigger_reason', 'metadata', 'terms_of_use']) !== []) {
             throw new ConflictException('Consent setup identity and request fields are managed by the package.');
@@ -87,6 +89,23 @@ class Instruments
         return $this->observe($this->customer($customer, enabled: true), $consentId, allowLink: true, expectedMethodId: $paymentMethodId);
     }
 
+    /** Adopt the card whose Consent identifies this owned paid intent as its first payment. */
+    public function completePaymentCardSetup(Customer $customer, Intent $intent): ?Instrument
+    {
+        $customer = $this->customer($customer, enabled: true);
+        $intent = app(Intents::class)->reconcile($customer, $intent);
+        if (! $intent->paid()) {
+            throw new ConflictException('Saved card adoption requires a canonically paid intent.');
+        }
+        $consent = $intent->snapshot['payment_consent_id'] ?? null;
+        if ($consent === null) {
+            return null;
+        }
+        $consentId = Proof::identifier($consent) ?? throw new EvidenceException('Paid intent has an invalid Payment Consent identity.');
+
+        return $this->observe($customer, $consentId, allowLink: true, initialIntent: $intent);
+    }
+
     /** Canonical Method-only notifications never invent a Consent state or billing source. */
     public function reconcileMethod(Customer $customer, string $methodId): void
     {
@@ -95,7 +114,7 @@ class Instruments
             throw new OwnershipException('Payment Method has no known account-owned association.');
         }
         $method = $this->method($customer, $methodId);
-        DB::transaction(function () use ($customer, $methodId, $method): void {
+        Database::connection()->transaction(function () use ($customer, $methodId, $method): void {
             $this->lockCustomer($customer);
             $proof = MethodObservation::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $methodId])->firstOrFail();
             if ($proof->provider_updated_at !== $method['updated_at'] || $proof->status !== $method['status']) {
@@ -104,11 +123,10 @@ class Instruments
             $instruments = Instrument::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'method_id' => $methodId])->get();
             foreach ($instruments as $instrument) {
                 $snapshot = $instrument->getAttribute('snapshot');
-                $snapshot['method'] = ['id' => $methodId, 'customer_id' => $method['customer_id'], 'type' => $method['type'], 'status' => $method['status'], 'updated_at' => $method['updated_at'],
-                    'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))];
+                $snapshot['method'] = $this->methodSnapshot($method);
                 $instrument->forceFill(['method_status' => $method['status'], 'method_type' => $method['type'], 'snapshot' => $snapshot, 'revision' => $instrument->revision + 1])->save();
                 if ($method['status'] !== 'CREATED') {
-                    DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                    Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
                 }
                 app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status, 'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id, 'revoked_at' => $instrument->revoked_at]);
             }
@@ -227,20 +245,20 @@ class Instruments
             $instrument = $this->complete($customer, $instrument->remote_id);
             $this->assertUsable($instrument);
         }
-        DB::transaction(function () use ($customer, $instrument): void {
+        Database::connection()->transaction(function () use ($customer, $instrument): void {
             $this->lockCustomer($customer, enabled: true);
             if ($instrument !== null) {
                 $current = $this->local($customer, $instrument->remote_id);
                 $this->assertUsable($current);
             }
-            DB::table('airwallex_payment_instrument_defaults')->updateOrInsert(['customer_id' => $customer->id], ['instrument_id' => $instrument?->id]);
+            Database::connection()->table('airwallex_payment_instrument_defaults')->updateOrInsert(['customer_id' => $customer->id], ['instrument_id' => $instrument?->id]);
         });
     }
 
     public function default(Customer $customer): ?Instrument
     {
         $customer = $this->customer($customer, enabled: true);
-        $id = DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->value('instrument_id');
+        $id = Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->value('instrument_id');
         if ($id === null) {
             return null;
         }
@@ -277,7 +295,7 @@ class Instruments
     {
         app(CreationRetries::class)->assertCurrent($operation, $operatorKnownId);
         $this->context->assertModel($operation);
-        if (! str_starts_with($operation->kind, 'consent.') || in_array($operation->status, ['prepared', 'failed'], true)) {
+        if (! str_starts_with($operation->kind, 'consent.') || ! in_array($operation->status, ['in_flight', 'ambiguous', 'acknowledged', 'succeeded'], true)) {
             throw new ConflictException('Only an attempted consent action can be recovered through reads.');
         }
         $customer = Customer::query()->findOrFail($operation->customer_id);
@@ -304,6 +322,7 @@ class Instruments
 
     private function mutate(Customer $customer, string $key, string $action, string $id, array $body): BrowserSetup
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customer($customer);
         $instrument = $this->local($customer, $id);
         $operation = $this->operations->prepare($customer, $key, 'consent.'.$action, $body, $id);
@@ -311,14 +330,14 @@ class Instruments
             return new BrowserSetup($this->recover($operation));
         }
         if ($action === 'disable') {
-            DB::transaction(function () use ($customer, $instrument): void {
+            Database::connection()->transaction(function () use ($customer, $instrument): void {
                 $this->lockCustomer($customer, enabled: true);
                 Instrument::query()->whereKey($instrument->id)->whereNull('revoked_at')->update(['revoked_at' => now()->utc()]);
                 $instrument->refresh();
                 app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status,
                     'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id,
                     'revoked_at' => $instrument->revoked_at]);
-                DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
             });
         }
 
@@ -343,6 +362,15 @@ class Instruments
                 };
             },
             function (array $response) use ($customer, $operation): BrowserSetup {
+                if (in_array($operation->kind, ['consent.verify', 'consent.continue'], true)
+                    && ($response['customer_id'] ?? null) === $customer->remote_id && is_string($response['status'] ?? null)
+                    && Proof::identifier($response['payment_method']['id'] ?? null) !== null && is_string($response['updated_at'] ?? null)) {
+                    $operation->forceFill(['mutation_evidence' => [
+                        'status' => $response['status'], 'method_id' => $response['payment_method']['id'],
+                        'updated_at' => Proof::timestamp($response['updated_at']),
+                    ]])->save();
+                }
+
                 return new BrowserSetup($this->confirm($customer, $operation, $response['id']), null,
                     is_array($response['next_action'] ?? null) ? $response['next_action'] : null);
             });
@@ -358,7 +386,7 @@ class Instruments
         return $this->observe($customer, $id, operation: $operation, allowLink: $operation->kind === 'consent.create');
     }
 
-    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null, bool $requireMerchantAuthorization = false): Instrument
+    private function observe(Customer $customer, string $id, ?Operation $operation = null, bool $allowLink = false, ?string $expectedMethodId = null, bool $requireMerchantAuthorization = false, ?Intent $initialIntent = null): Instrument
     {
         $this->context->assertModel($customer);
         $before = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
@@ -379,14 +407,26 @@ class Instruments
         Timestamp::compare($remote['updated_at'], $remote['updated_at']);
         if ($operation !== null) {
             $intent = $operation->intent;
-            $proven = $operation->kind === 'consent.create'
-                ? Customers::contains($remote, $intent)
-                : ($remote['request_id'] ?? null) === $operation->request_id;
+            $evidence = $operation->mutation_evidence;
+            $proven = match (true) {
+                $operation->kind === 'consent.create' => Customers::contains($remote, $intent),
+                $operation->kind === 'consent.disable' => $operation->target_id === $id && $remote['status'] === 'DISABLED',
+                ($remote['request_id'] ?? null) === $operation->request_id => true,
+                $operation->kind === 'consent.update' => $operation->target_id === $id && $operation->remote_id === $id,
+                in_array($operation->kind, ['consent.verify', 'consent.continue'], true) => $operation->target_id === $id && $evidence !== null
+                    && $remote['status'] === $evidence['status'] && ($remote['payment_method']['id'] ?? null) === $evidence['method_id']
+                    && Timestamp::compare($remote['updated_at'], $evidence['updated_at']) >= 0,
+                default => false,
+            };
             if (! $proven || ($operation->kind === 'consent.disable' && $remote['status'] !== 'DISABLED')
                 || ($operation->kind === 'consent.update' && ! Customers::contains($remote, $intent))
                 || ($operation->kind === 'consent.verify' && ($remote['payment_method']['id'] ?? null) !== ($intent['payment_method']['id'] ?? null))) {
                 throw new EvidenceException('Consent action is not canonically correlated to its original intent.');
             }
+        }
+        $initialPaymentId = Proof::identifier($remote['initial_payment_intent_id'] ?? null);
+        if ($initialIntent !== null && ($initialPaymentId === null || $initialPaymentId !== $initialIntent->remote_id)) {
+            throw new OwnershipException('Consent does not identify this payment as its initial intent.');
         }
         $methodId = $remote['payment_method']['id'] ?? null;
         if ($expectedMethodId !== null && $methodId !== $expectedMethodId) {
@@ -397,13 +437,28 @@ class Instruments
             throw new EvidenceException('Consent and Payment Method types disagree.');
         }
 
-        return DB::transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization): Instrument {
-            $this->lockCustomer($customer, enabled: $expectedMethodId !== null);
+        return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization, $initialIntent, $initialPaymentId): Instrument {
+            $this->lockCustomer($customer, enabled: $expectedMethodId !== null || $initialIntent !== null);
+            if ($initialIntent !== null) {
+                $query = Intent::query()->whereKey($initialIntent->id);
+                $query->lockForUpdate();
+                $currentIntent = $query->firstOrFail();
+                $this->context->assertModel($currentIntent);
+                if ($currentIntent->customer_id !== $customer->id || $currentIntent->remote_id !== $initialIntent->remote_id
+                    || ! $currentIntent->paid() || ($currentIntent->snapshot['payment_consent_id'] ?? null) !== $id) {
+                    throw new ConflictException('Paid intent changed during saved card adoption.');
+                }
+            }
             $current = Instrument::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($current !== null && ($current->customer_id !== $customer->id || $before === null || $current->revision !== $before->revision)) {
                 throw new ConflictException('Consent projection changed while its canonical reads were in flight.');
             }
-            $previousTime = $current?->getAttribute('snapshot')['consent']['updated_at'] ?? null;
+            $previousConsent = $current?->getAttribute('snapshot')['consent'] ?? [];
+            $retainedInitialId = $previousConsent['initial_payment_intent_id'] ?? null;
+            if ($retainedInitialId !== null && $initialPaymentId !== null && $retainedInitialId !== $initialPaymentId) {
+                throw new OwnershipException('Consent contradicts its retained initial intent.');
+            }
+            $previousTime = $previousConsent['updated_at'] ?? null;
             if (is_string($previousTime)) {
                 $order = Timestamp::compare($remote['updated_at'], $previousTime);
                 if ($order < 0) {
@@ -419,29 +474,40 @@ class Instruments
             }
             $instrument = $current ?? new Instrument([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $id,
                 'create_operation_id' => $operation?->kind === 'consent.create' ? $operation->id : null]);
+            $consentSnapshot = array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at']));
+            if ($initialIntent !== null || $retainedInitialId !== null) {
+                $consentSnapshot['initial_payment_intent_id'] = $initialPaymentId ?? $retainedInitialId;
+            }
             $instrument->forceFill(['status' => $remote['status'], 'method_id' => $methodId, 'method_status' => $method['status'] ?? null,
                 'method_type' => $method['type'] ?? ($remote['payment_method']['type'] ?? null),
                 'next_triggered_by' => $remote['next_triggered_by'] ?? null, 'merchant_trigger_reason' => $remote['merchant_trigger_reason'] ?? null,
                 'correlation_key' => $operation?->kind === 'consent.create'
                     ? $operation->intent['metadata'][self::MARKER]
                     : $instrument->getAttribute('correlation_key'),
-                'snapshot' => ['consent' => array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at'])),
-                    'method' => $method === null ? null : ['id' => $methodId, 'customer_id' => $method['customer_id'], 'type' => $method['type'], 'status' => $method['status'], 'updated_at' => $method['updated_at'],
-                        'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))]],
+                'snapshot' => ['consent' => $consentSnapshot,
+                    'method' => $method === null ? null : $this->methodSnapshot($method)],
                 'revision' => ($current->revision ?? 0) + 1, 'synced_at' => now()->utc()]);
             if ($requireMerchantAuthorization) {
                 $this->assertMerchantUsable($instrument, $method['updated_at'] ?? null);
-            } elseif ($expectedMethodId !== null) {
+            } elseif ($expectedMethodId !== null || $initialIntent !== null) {
                 $this->assertUsable($instrument, $method['updated_at'] ?? null);
             }
             $instrument->save();
             if ($instrument->status !== 'VERIFIED' || $instrument->method_status !== 'CREATED' || $instrument->revoked_at !== null) {
-                DB::table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
             }
             app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status, 'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id, 'revoked_at' => $instrument->revoked_at]);
 
             return $instrument;
         });
+    }
+
+    private function methodSnapshot(array $method): array
+    {
+        return [
+            ...array_intersect_key($method, array_flip(['id', 'customer_id', 'type', 'status', 'updated_at'])),
+            'card' => Instrument::cardSnapshot($method['card'] ?? null),
+        ];
     }
 
     private function method(Customer $customer, string $id): array
@@ -457,7 +523,7 @@ class Instruments
         Timestamp::compare($method['updated_at'], $method['updated_at']);
         // Preserve independent positive Method evidence even if the Consent observation
         // is later rejected as stale. Other Consents cannot erase a known disable.
-        DB::transaction(function () use ($customer, $id, $method): void {
+        Database::connection()->transaction(function () use ($customer, $id, $method): void {
             $this->lockCustomer($customer);
             $proof = MethodObservation::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
             if ($proof !== null) {

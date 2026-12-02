@@ -6,10 +6,10 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Closure;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\FailureClassification;
 use Jojeringnax\AirwallexLaravel\Support\SweepFamily;
 use Throwable;
@@ -28,7 +28,7 @@ class SweepManager
         }
         $started = hrtime(true);
         $key = $family->key();
-        DB::table('airwallex_sweeps')->insertOrIgnore([
+        Database::connection()->table('airwallex_sweeps')->insertOrIgnore([
             'id' => $key, 'environment' => $family->environment, 'owner_type' => $family->ownerType,
             'owner_id' => $family->ownerId, 'family' => $family->name, 'created_at' => now()->utc(), 'updated_at' => now()->utc(),
         ]);
@@ -61,7 +61,7 @@ class SweepManager
                     $row = $rows->first();
                 }
                 if ($row === null) {
-                    $this->advance($family, $token, ['cursor' => null, 'upper_id' => null, 'sweep_started_at' => null, 'last_completed_at' => now()->utc(), 'completed_sweeps' => DB::raw('completed_sweeps + 1')]);
+                    $this->advance($family, $token, ['cursor' => null, 'upper_id' => null, 'sweep_started_at' => null, 'last_completed_at' => now()->utc(), 'completed_sweeps' => Database::connection()->raw('completed_sweeps + 1')]);
                     break;
                 }
                 $id = (string) $row->getKey();
@@ -76,8 +76,8 @@ class SweepManager
                 }
                 $failure = $outcome !== 'completed';
                 $this->advance($family, $token, [
-                    'cursor' => $id, 'attempted' => DB::raw('attempted + 1'),
-                    'failures' => DB::raw('failures + '.($failure ? '1' : '0')),
+                    'cursor' => $id, 'attempted' => Database::connection()->raw('attempted + 1'),
+                    'failures' => Database::connection()->raw('failures + '.($failure ? '1' : '0')),
                     ...($failure ? ['last_error' => $outcome] : []),
                 ]);
                 $state->cursor = $id;
@@ -101,21 +101,21 @@ class SweepManager
     private function advance(SweepFamily $family, string $token, array $values): void
     {
         if ($this->query($family)->where('lease_token', $token)->where('lease_until', '>', now()->utc())
-            ->update([...$values, 'revision' => DB::raw('revision + 1'), 'updated_at' => now()->utc()]) !== 1) {
+            ->update([...$values, 'revision' => Database::connection()->raw('revision + 1'), 'updated_at' => now()->utc()]) !== 1) {
             throw new ConflictException('Sweep lease expired or was superseded; progress remains recoverable.');
         }
     }
 
     private function query(SweepFamily $family): Builder
     {
-        return DB::table('airwallex_sweeps')->where('id', $family->key())->where('environment', $family->environment)
+        return Database::connection()->table('airwallex_sweeps')->where('id', $family->key())->where('environment', $family->environment)
             ->where('owner_type', $family->ownerType)->where('owner_id', $family->ownerId)->where('family', $family->name);
     }
 
     private function assertLease(SweepFamily $family, string $token): void
     {
         $query = $this->query($family)->where('lease_token', $token)->where('lease_until', '>', now()->utc());
-        if (DB::transactionLevel() > 0) {
+        if (Database::connection()->transactionLevel() > 0) {
             $query->lockForUpdate();
         }
         if ($query->first(['id']) === null) {

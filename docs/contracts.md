@@ -170,6 +170,8 @@ Operational commands and their exact options are defined in [webhooks and recove
 
 Recurring `airwallex:sweep` persists progress per immutable owning context/resource family and checkpoints failed rows as attempted work before moving on. `Services\SweepRegistry::register(Support\SweepFamily $family)` extends read-only sweeps for additional contexts. Each value supplies `name`, `environment`, `ownerType`, `ownerId`, `query` (context-filtered Eloquent Builder closure) and `process` (Model → bool completion closure). Family names are unique in the scoped registry; rebuilding the registry after a worker scope reset preserves database progress. The current operation family excludes never-attempted `prepared` intents. Completion of a scan is independent of confirmation of every retained resource.
 
+Optional `airwallex.database.connection` selects the Laravel connection for package tables, migrations and transactions. Null uses Laravel's default connection. Journaled Payments mutation entry points and Billing mutation dispatch reject an open transaction on that connection with `OpenTransactionException`. See [connection setup and transaction timing](operations.md#database-connection-and-transaction-boundaries).
+
 Optional `airwallex.webhook.queue_connection` and `airwallex.events.queue_connection` accept existing Laravel queue connection names; null preserves application-default routing. Their `queue` keys still select queue names independently. Both are validated before job dispatch after durable acceptance/commit, so invalid routing retains recoverable rows. Direct recovery commands retain their synchronous behavior. Database queue/cache/lock configuration and queued-listener retry ownership are documented in [operations](operations.md#receipt-and-event-delivery).
 
 ## Adoption amounts and provider routing
@@ -207,6 +209,8 @@ Source history remains readable after instrument revocation, without claiming pr
 ## Dispute and deposit observations
 
 `Payments::for($authorizedBillable)->reconcileDispute(Intent $intent, string $disputeId): Dispute` and `disputes(Intent $intent, string $fromUpdatedAt, string $toUpdatedAt, ?string $cursor = null, int $pageSize = 100): array` authorize reads through an existing owned Intent. `Disputes` persists `airwallex_payment_disputes` with a unique environment/account/provider dispute ID and a context-bound Intent foreign key. Its optional reason is encrypted. A newer provider update time can advance the canonical projection.
+
+Account operators can use `Payments\Disputes::accountPage(string $fromUpdatedAt, string $toUpdatedAt, ?string $cursor = null, int $pageSize = 100): array` to discover disputes across the configured account. It returns `items` for confirmed owned payments, `unknown` with provider dispute IDs that could not be associated, and `nextCursor` for the same window. Restrict this service to account operators because its results span billables.
 
 The account-level `Payments\Deposits` service provides `reconcile(string $depositId): Deposit` and `page(string $fromCreatedAt, string $toCreatedAt, int $page = 0, int $pageSize = 100): array` for one explicitly configured receiving Global Account. `airwallex_global_account_deposits` has a unique environment/account/provider deposit ID, immutable receiving account and amount facts, a canonical status, provider times and an encrypted remittance/sender snapshot. `Deposit::settled()` tests the retained status for `SETTLED`.
 

@@ -5,6 +5,9 @@ declare(strict_types=1);
 use Jojeringnax\AirwallexLaravel\Models;
 
 return [
+    'database' => [
+        'connection' => env('AIRWALLEX_DB_CONNECTION'),
+    ],
     'migration_profile' => env('AIRWALLEX_MIGRATION_PROFILE', 'all'),
     'environment' => env('AIRWALLEX_ENVIRONMENT', 'sandbox'),
     'organization_id' => env('AIRWALLEX_ORGANIZATION_ID'),
@@ -29,6 +32,7 @@ return [
         'api_key' => env('AIRWALLEX_PAYMENTS_API_KEY'),
         'cache_store' => env('AIRWALLEX_PAYMENTS_CACHE_STORE'),
         'deposit_global_account_id' => env('AIRWALLEX_PAYMENTS_DEPOSIT_GLOBAL_ACCOUNT_ID'),
+        'prepared_timeout_seconds' => 900,
         'webhook' => [
             'enabled' => false,
             'path' => 'airwallex/payments/webhook',

@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Contracts\Bus\Dispatcher as Bus;
 use Illuminate\Contracts\Events\Dispatcher as Events;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\AirwallexLaravel\Contracts\InstrumentRevocationHandler;
 use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
@@ -14,6 +13,7 @@ use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Payments\Jobs\DispatchObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Observation;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Throwable;
 
 class ObservationDispatcher
@@ -45,7 +45,7 @@ class ObservationDispatcher
         $token = (string) Str::uuid();
         $query = Observation::query()->where($this->context->attributes())->whereKey($id)->whereNull('dispatched_at');
         if ((clone $query)->where(fn ($query) => $query->whereNull('lease_until')->orWhere('lease_until', '<=', now()->utc()))
-            ->update(['lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($seconds), 'attempts' => DB::raw('attempts + 1')]) !== 1) {
+            ->update(['lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($seconds), 'attempts' => Database::connection()->raw('attempts + 1')]) !== 1) {
             return false;
         }
         try {

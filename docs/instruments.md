@@ -30,6 +30,8 @@ Callbacks supply locators, never trusted success/status/customer/method claims. 
 
 `all($customer)` explicitly adopts existing same-customer consents after collecting all filtered pages and canonically reading each Consent/Method. Duplicate IDs, foreign owners and incomplete pages fail the call. `Instruments::complete()` requires a known setup. Non-card observations remain inspectable without invented saved-card eligibility.
 
+`Instrument::card()` returns `brand`, `last4`, `expiry_month`, `expiry_year`, `fingerprint`, `issuer_country_code` and `card_type` from the last canonical card Method observation. Missing fields are null. Existing instruments pick up the new fields on their next canonical read. The snapshot is encrypted and omitted from normal model serialization. Compare fingerprints only within the authorized customer's saved cards and omit them from shopper-facing responses. [Airwallex Payment Method schema](https://www.airwallex.com/docs/api/2026-08-21/payments/payment_methods/retrieve)
+
 `verify($customer, $key, $consentId, $methodId, $options)` accepts an owned tokenized card ID and optional `return_url`/`descriptor`, returning `BrowserSetup` with canonical status and an explicit response next action when present. Browser SDKs own card/device collection. `continueVerification($customer, $key, $consentId, $options)` accepts selected SDK `type`/`micro_deposit` continuation fields. `update($customer, $key, $consentId, $metadata)` retains reserved setup correlation metadata. `disable($customer, $key, $consentId)` revokes locally before attempting provider disable.
 
 All mutations use durable original action/request IDs. Creation recovery proves original options/customer/correlation metadata; other uncertain actions require target and matching canonical request identity/effect. Insufficient evidence retains ambiguity and the mutex. `recover($operation, $operatorKnownConsentId)` reads only, rejecting never-attempted/failed actions. No request-ID lookup, safe replay interval or absence proof is assumed.
@@ -89,6 +91,34 @@ $instrument = \Jojeringnax\AirwallexLaravel\Payments::for($authorizedBillable)
 ```
 
 Validate both fields as required strings at the endpoint. Laravel reads the exact Consent and Method under the configured Payments account and mapped Customer. It accepts a linked `VERIFIED` Consent and a `CREATED` card Method, stores their sanitized Instrument, and preserves the existing default. Foreign ownership raises `OwnershipException`. A mismatched Method or unverified result raises `EvidenceException`; let the browser finish the provider action before trying completion again. The existing merchant charge and Billing Source checks still require canonical merchant-unscheduled authorization.
+
+## Save a card while paying
+
+Authorize the billable and its order, create the Payment Intent, and disclose its [browser bootstrap](payments.md#payment-intents-and-exact-amounts) to that shopper. After the shopper agrees to future use, pass the agreement at confirmation. For the Card Element, use the authorized Intent credential and your selected terms. [Airwallex save and reuse guide](https://www.airwallex.com/docs/payments/online-payments/save-and-reuse-payment-details)
+
+```js
+await card.confirm({
+    intent_id: bootstrap.payment_intent_id,
+    client_secret: bootstrap.client_secret,
+    payment_consent: {
+        next_triggered_by: 'merchant',
+        merchant_trigger_reason: 'unscheduled',
+    },
+});
+```
+
+With a Drop-in Element in payment mode and a mapped Customer, set `autoSaveCardForFuturePayments: false` in the element options to leave the save checkbox unchecked and let the shopper opt in. Confirm the saved agreement on the server before authorizing any later use. [Airwallex Drop-in Element](https://www.airwallex.com/docs/js/payments/dropin)
+
+A server integration that already has an authorized, owned tokenized Method can pass the same `payment_consent` fields in the `confirmIntentWithMethod()` options. Keep the two-step Intent creation and confirmation flow. Airwallex documents Create Intent's `payment_consent` as effective only when Create also includes a card Method. [Airwallex Create Intent](https://www.airwallex.com/docs/api/payments/payment_intents/create)
+
+After browser completion, load the Intent associated with the authorized order. Call the server with that local Intent. Use the same read path after a webhook or a retried completion.
+
+```php
+$payments = \Jojeringnax\AirwallexLaravel\Payments::for($authorizedBillable);
+$instrument = $payments->completePaymentCardSetup($authorizedIntent);
+```
+
+The method requires a canonical paid Intent. If that read includes no Consent ID, it returns `null` and creates no Instrument. Otherwise the canonical Consent must identify this Intent as its initial payment, belong to the same Customer and account, and be `VERIFIED` with a `CREATED` card Method. Completion makes only provider reads and preserves the local default. It records the Intent linkage and converges on one Instrument when retried. Charge the card through the existing merchant-initiated flow only when its canonical terms permit merchant-unscheduled use and the application has authorized that new payment. See [provider evidence and Sandbox status](provider-contracts.md#saving-a-card-during-payment).
 
 ## Adopt cards from an Airwallex migration report
 

@@ -7,7 +7,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\Airwallex\Webhook\WebhookEvent;
 use Jojeringnax\Airwallex\Webhook\WebhookVerifier;
@@ -19,6 +18,7 @@ use Jojeringnax\AirwallexLaravel\Jobs\ProcessWebhookReceipt;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\WebhookReceipt;
 use Jojeringnax\AirwallexLaravel\Support\BillingWebhookEnvelope;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\QueueRouting;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use SensitiveParameter;
@@ -43,7 +43,7 @@ class ReceiptManager
         $metadata = $this->inspect($rawBody, $version);
         for ($attempt = 0; $attempt < 2; $attempt++) {
             try {
-                return DB::transaction(function () use ($metadata, $digest, $rawBody): WebhookReceipt {
+                return Database::connection()->transaction(function () use ($metadata, $digest, $rawBody): WebhookReceipt {
                     /** @var WebhookReceipt|null $existing */
                     $existing = $this->query()->where('event_id', $metadata['eventId'])->first();
                     if ($existing) {
@@ -104,7 +104,7 @@ class ReceiptManager
     {
         $receipt = $this->load($receiptId);
         $token = (string) Str::uuid();
-        $changed = $this->eligible()->whereKey($receiptId)->update(['status' => 'processing', 'lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($this->leaseSeconds()), 'attempts' => DB::raw('attempts + 1'), 'last_error' => null]);
+        $changed = $this->eligible()->whereKey($receiptId)->update(['status' => 'processing', 'lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($this->leaseSeconds()), 'attempts' => Database::connection()->raw('attempts + 1'), 'last_error' => null]);
         if ($changed !== 1) {
             return $this->load($receipt);
         }
@@ -116,7 +116,7 @@ class ReceiptManager
             if (! in_array($outcome->status, [...self::TERMINAL, 'failed'], true)) {
                 throw new EvidenceException('Receipt processing returned an unsupported classification.');
             }
-            DB::transaction(function () use ($receipt, $token, $processor, $outcome): void {
+            Database::connection()->transaction(function () use ($receipt, $token, $processor, $outcome): void {
                 $this->assertLease($receipt->id, $token, $receipt->digest);
                 $changed = $this->lease($receipt->id, $token, $receipt->digest)->update(['status' => $outcome->status, 'last_error' => $this->reason($outcome->reason), 'lease_token' => null, 'lease_until' => null]);
                 if ($changed !== 1) {

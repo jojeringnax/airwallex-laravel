@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
@@ -23,8 +24,14 @@ use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 
 class Recovery
 {
+    private const TERMINAL = [
+        'intent' => ['SUCCEEDED', 'CANCELLED'],
+        'refund' => ['SETTLED', 'FAILED'],
+        'instrument' => ['DISABLED'],
+    ];
+
     private const MODELS = ['intent' => Intent::class, 'refund' => Refund::class, 'instrument' => Instrument::class,
-        'method' => MethodObservation::class, 'operation' => Operation::class, 'receipt' => Receipt::class, 'event' => Observation::class,
+        'method' => MethodObservation::class, 'operation' => Operation::class, 'prepared' => Operation::class, 'receipt' => Receipt::class, 'event' => Observation::class,
         'dispute' => Dispute::class, 'deposit' => Deposit::class];
 
     public function __construct(private readonly Context $context) {}
@@ -41,14 +48,20 @@ class Recovery
         return [$selected];
     }
 
-    public function query(string $family, bool $one = false): Builder
+    public function query(string $family, bool $one = false, bool $includeTerminal = false): Builder
     {
         $class = self::MODELS[$family] ?? throw new ConfigurationException('Unknown Payments recovery family.');
         $query = $class::query()->where($this->context->attributes());
         if ($family === 'deposit') {
             $query->where('global_account_id', Proof::identifier(config('airwallex.payments.deposit_global_account_id')));
         }
+        if ($family === 'prepared') {
+            $query->where('status', 'prepared')->where('created_at', '<=', $this->preparedCutoff());
+        }
         if (! $one) {
+            if (! $includeTerminal && isset(self::TERMINAL[$family])) {
+                $query->whereNotIn('status', self::TERMINAL[$family]);
+            }
             match ($family) {
                 'intent', 'refund' => $query->whereNotNull('remote_id'),
                 'operation' => $query->whereIn('status', ['in_flight', 'ambiguous', 'acknowledged', 'superseded']),
@@ -68,6 +81,15 @@ class Recovery
             throw new ConflictException('Payments recovery row does not match its selected family.');
         }
         $this->context->assertModel($row);
+        if ($family === 'prepared') {
+            $createdAt = $row->getAttribute('created_at');
+            if (! $row instanceof Operation || ! $createdAt instanceof CarbonInterface || $createdAt->isAfter($this->preparedCutoff())) {
+                throw new ConflictException('Payments recovery row is outside the prepared expiry window.');
+            }
+            app(Operations::class)->rejectPrepared($row);
+
+            return true;
+        }
         if ($row instanceof Receipt) {
             return app(Receipts::class)->dispatch($row);
         }
@@ -82,7 +104,7 @@ class Recovery
         if ($row instanceof Operation && app(CreationRetries::class)->quarantined($row, $candidate)) {
             return true;
         }
-        if ($row instanceof Operation && in_array($row->status, ['succeeded', 'failed'], true)) {
+        if ($row instanceof Operation && in_array($row->status, ['succeeded', 'failed', 'released'], true)) {
             return true;
         }
         if ($row instanceof Operation && $row->status === 'prepared') {
@@ -114,7 +136,7 @@ class Recovery
     }
 
     /** The independent recovery foundation supplies the common fair engine when installed. */
-    public function sweepFamilies(string $selected = 'all'): array
+    public function sweepFamilies(string $selected = 'all', bool $includeTerminal = false): array
     {
         $familyClass = 'Jojeringnax\\AirwallexLaravel\\Support\\SweepFamily';
         if (! class_exists($familyClass)) {
@@ -122,10 +144,21 @@ class Recovery
         }
         $families = [];
         foreach ($this->names($selected) as $name) {
-            $families[] = new $familyClass('payments_'.$name, $this->context->environment, 'payments', $this->context->accountId,
-                fn () => $this->query($name), fn (Model $row) => $this->process($name, $row));
+            $withHistory = $includeTerminal && isset(self::TERMINAL[$name]);
+            $families[] = new $familyClass('payments_'.$name.($withHistory ? '_with_history' : ''), $this->context->environment, 'payments', $this->context->accountId,
+                fn () => $this->query($name, includeTerminal: $withHistory), fn (Model $row) => $this->process($name, $row));
         }
 
         return $families;
+    }
+
+    private function preparedCutoff(): CarbonInterface
+    {
+        $seconds = config('airwallex.payments.prepared_timeout_seconds', 900);
+        if (! is_int($seconds) || $seconds < 1) {
+            throw new ConfigurationException('Prepared Payments timeout must be a positive integer in seconds.');
+        }
+
+        return now()->utc()->subSeconds($seconds);
     }
 }

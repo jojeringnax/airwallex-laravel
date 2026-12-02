@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
@@ -21,6 +20,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Customer as PaymentsCustomer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\PaymentSource;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Pages;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
@@ -35,6 +35,7 @@ class SourceManager
     /** Create an owned Billing Source after the browser has verified the Payments Consent. */
     public function createFromInstrument(PaymentsCustomer $paymentsCustomer, string $consentId, Customer $customer, string $actionKey): PaymentSource
     {
+        Database::assertOutsideTransaction();
         $customer = $this->customer($customer);
         $paymentsCustomer = $this->bridge($paymentsCustomer, $customer);
         $specification = ['payments_customer_id' => $paymentsCustomer->id, 'consent_id' => $consentId];
@@ -60,7 +61,7 @@ class SourceManager
         return $operations->execute($operation,
             function () use ($paymentsCustomer, $consentId, $operation): array {
                 // Claim eligibility under the same Customer lock used by local revocation.
-                DB::transaction(function () use ($paymentsCustomer, $consentId, $operation): void {
+                Database::connection()->transaction(function () use ($paymentsCustomer, $consentId, $operation): void {
                     app(CommitGuard::class)->assertMayCommit();
                     PaymentsCustomer::query()->whereKey($paymentsCustomer->id)->lockForUpdate()->firstOrFail();
                     app(Instruments::class)->assertUsableReservation($paymentsCustomer, $consentId);
@@ -98,7 +99,7 @@ class SourceManager
         }
         $source = $this->proof($customer, $operation, SdkResponseShape::normalize($this->client->billing()->paymentSources()->retrieve($id)), $id);
         app(CreationRetries::class)->assertCurrent($operation, $id);
-        DB::transaction(function () use ($operation, $id): void {
+        Database::connection()->transaction(function () use ($operation, $id): void {
             app(CommitGuard::class)->assertMayCommit();
             app(CreationRetries::class)->assertCurrent($operation, $id);
             $query = ModelRegistry::query('operation')->whereKey($operation->id);

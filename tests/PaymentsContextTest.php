@@ -147,12 +147,19 @@ class PaymentsContextTest extends TestCase
         self::assertSame(0, Instrument::count());
 
         $consent['status'] = 'VERIFIED';
+        $card = ['brand' => 'visa', 'last4' => '0008', 'expiry_month' => '12', 'expiry_year' => '2030',
+            'fingerprint' => 'synthetic-fingerprint', 'issuer_country_code' => 'AU', 'card_type' => 'DEBIT'];
+        $method['card'] = [...$card, 'number' => 'synthetic-PAN', 'cvc' => 'synthetic-CVC', 'name' => 'synthetic-cardholder'];
         $instrument = $owner->completeCardSetup('cst-one', 'mtd-one');
         self::assertSame($customer->id, $instrument->customer_id);
         self::assertSame('mtd-one', $instrument->method_id);
         self::assertSame('customer', $instrument->next_triggered_by);
         self::assertNull($instrument->getAttribute('correlation_key'));
         self::assertStringNotContainsString('synthetic-consent-secret', json_encode($instrument->snapshot, JSON_THROW_ON_ERROR));
+        self::assertSame($card, $instrument->card());
+        self::assertSame($card, $instrument->fresh()->getAttribute('snapshot')['method']['card']);
+        self::assertStringNotContainsString('synthetic-fingerprint', $instrument->toJson());
+        self::assertStringNotContainsString('synthetic-fingerprint', DB::table($instrument->getTable())->value('snapshot'));
         self::assertSame($instrument->id, $owner->completeCardSetup('cst-one', 'mtd-one')->id);
         self::assertSame(1, Instrument::count());
         self::assertSame(0, Operation::count());
@@ -181,7 +188,8 @@ class PaymentsContextTest extends TestCase
                 self::assertSame($original->request_id, Operation::first()->request_id);
             }
         }
-        self::assertCount(2, $http->requests);
+        self::assertCount(3, $http->requests);
+        self::assertSame('GET', $http->requests[2]->getMethod());
         self::assertSame(1, Operation::count());
         self::assertSame('ambiguous', $original->fresh()->status);
         self::assertNotNull($original->fresh()->lock_key);
@@ -194,7 +202,8 @@ class PaymentsContextTest extends TestCase
         $http = $this->transport(function (RequestInterface $request): ResponseInterface {
             $operation = Operation::first();
 
-            return FakeHttpClient::json(['id' => 'cus-link', 'merchant_customer_id' => 'existing-merchant', 'first_name' => 'Name', ...($operation === null ? [] : ['request_id' => $operation->request_id])]);
+            return FakeHttpClient::json(['id' => 'cus-link', 'merchant_customer_id' => 'existing-merchant', 'first_name' => 'Name',
+                'request_id' => $request->getMethod() === 'POST' ? $operation?->request_id : 'original-customer-create']);
         });
         $customer = $payments->linkCustomer('cus-link');
         self::assertSame('existing-merchant', $customer->merchant_customer_id);
@@ -220,7 +229,7 @@ class PaymentsContextTest extends TestCase
         app(Context::class)->assertModel($customer);
     }
 
-    public function test_operator_known_creation_recovery_requires_original_request_and_owned_intent(): void
+    public function test_customer_creation_recovery_uses_merchant_id_and_proves_the_original_request(): void
     {
         $payments = Payments::for(PaymentsOwner::create(['id' => 'owner-one']));
         $this->transport(fn () => throw new RuntimeException('synthetic timeout'));
@@ -229,11 +238,37 @@ class PaymentsContextTest extends TestCase
         } catch (AmbiguousOperationException) {
         }
         $operation = Operation::first();
-        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'recovered', ...$operation->intent, 'request_id' => $operation->request_id]));
-        $result = $payments->recoverCustomer($operation->id, 'recovered');
+        $canonical = ['id' => 'recovered', ...$operation->intent, 'request_id' => $operation->request_id];
+        $listed = [];
+        $http = $this->transport(function (RequestInterface $request) use (&$listed, $canonical, $operation) {
+            if ($request->getUri()->getPath() === '/api/v1/pa/customers') {
+                parse_str($request->getUri()->getQuery(), $query);
+                self::assertSame(['merchant_customer_id' => $operation->intent['merchant_customer_id'], 'page_num' => '0', 'page_size' => '2'], $query);
+
+                return FakeHttpClient::json(['items' => $listed, 'has_more' => false]);
+            }
+            self::assertSame('/api/v1/pa/customers/recovered', $request->getUri()->getPath());
+
+            return FakeHttpClient::json($canonical);
+        });
+        foreach (['not_found' => [], 'evidence' => [[...$canonical, 'request_id' => 'different-request']]] as $category => $items) {
+            $listed = $items;
+            try {
+                $payments->recoverCustomer($operation->id);
+                self::fail('Unproven discovery attached a Payments customer.');
+            } catch (AmbiguousOperationException $error) {
+                self::assertSame($category, $error->causeCategory);
+            }
+            self::assertSame('ambiguous', $operation->fresh()->status);
+            self::assertNotNull($operation->fresh()->lock_key);
+        }
+        $listed = [$canonical];
+        $result = $payments->recoverCustomer($operation->id);
         self::assertSame('recovered', $result->remote_id);
         self::assertSame('succeeded', $operation->fresh()->status);
+        self::assertNull($operation->fresh()->lock_key);
         self::assertSame('GET', $http->requests[array_key_last($http->requests)]->getMethod());
+        self::assertSame($result->id, $payments->recoverCustomer($operation->id, 'recovered')->id);
         $payments->offboard();
         $this->expectException(ConflictException::class);
         $payments->syncCustomer('offboarded-write', ['first_name' => 'Name']);

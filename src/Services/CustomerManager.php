@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\Airwallex\Exception\SdkException;
 use Jojeringnax\AirwallexLaravel\BillingContext;
@@ -19,6 +18,7 @@ use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Throwable;
 
@@ -61,7 +61,7 @@ class CustomerManager
             // A link may have committed after the initial reservation but before
             // this operation acquired its durable hold. No write was sent.
             try {
-                return DB::transaction(function () use ($customer, $operation): Customer {
+                return Database::connection()->transaction(function () use ($customer, $operation): Customer {
                     app(CommitGuard::class)->assertMayCommit();
                     $operation->remote_id = $customer->remote_id;
                     $operation->save();
@@ -183,7 +183,7 @@ class CustomerManager
         $id = $this->verify($remote, $expectedId);
         $this->context->assertModel($customer);
         try {
-            return DB::transaction(function () use ($customer, $id, $linking): Customer {
+            return Database::connection()->transaction(function () use ($customer, $id, $linking): Customer {
                 app(CommitGuard::class)->assertMayCommit();
                 $locked = ModelRegistry::query('customer')->whereKey($customer->id);
                 $locked->lockForUpdate();

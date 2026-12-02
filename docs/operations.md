@@ -4,6 +4,26 @@ Use this reference when deploying the receiver, queue workers and scheduler, or 
 
 Use the [qualified database prerequisites](compatibility.md) for web, scheduler and workers. MySQL package tables use InnoDB and exact binary NO PAD identities even when the application connection defaults to an insensitive collation. Preserve foreign keys, strict mode and transactional ownership constraints in backups/restores. Package row locks cover short local commits, never provider calls; a database lock/deadlock conflict means inspect/retry local coordination, not replay an uncertain financial write.
 
+## Database connection and transaction boundaries
+
+By default, the package uses Laravel's default database connection. Invoke Payments mutations after the application transaction commits. A journaled Payments mutation raises `OpenTransactionException` before storing a command or calling Airwallex when the package connection is already in a transaction. Billing dispatch applies the same guard before provider mutation. Retry a prepared Billing command with its original action key after the transaction ends.
+
+To issue a Payments mutation while a transaction is open on another connection, define a dedicated Laravel database connection and select its name with `AIRWALLEX_DB_CONNECTION` (`airwallex.database.connection`). This connection stores the Billing and Payments journals, projections, receipts, outbox and sweep progress. Configure the same connection in web processes, workers and scheduled commands. Database-backed queues and cache have their own Laravel connection settings. Point a database-backed queue at a connection outside the host transaction if its job insert must survive a host rollback.
+
+Apply migrations on the selected connection so the Laravel migration ledger and package tables share a database. When the selected connection uses a separate database, scope the command to the package paths so it excludes application migrations. The following command uses the Payments-only migration profile and a connection named `airwallex`.
+
+```bash
+php artisan migrate --database=airwallex \
+  --path=vendor/jojeringnax/airwallex-laravel/database/migrations/shared \
+  --path=vendor/jojeringnax/airwallex-laravel/database/migrations/payments
+```
+
+Include the `billing` path for the `all` profile. Use the same connection and paths when reviewing migration status or rolling back. For published migration copies, use their application paths and update older copies to the current package versions before relying on connection selection. Keep the existing package tables and migration ledger together when adopting a dedicated connection for an existing installation. Changing a connection setting leaves the stored data in its original database.
+
+Use a separate SQLite file for the package if the host may also write during the transaction. SQLite allows one writer per file. With MySQL, two connections can share a database when the host transaction leaves package rows unlocked. [SQLite isolation](https://www.sqlite.org/isolation.html)
+
+Pass an already committed billable identity and keep the original action key available independently of the host transaction. The Airwallex request and package journal can survive a host rollback. The package submits its observation job after its own commit. A `PaymentObserved` listener can receive the committed projection before the host transaction commits, depending on Laravel queue and listener settings. Handle observations against committed application state, including cases where the host transaction rolls back. If a Laravel queue defers dispatch until the host transaction ends and the host rolls back, the observation remains available for scheduled delivery.
+
 ## Application runtime checklist
 
 Use this checklist when selecting an integration profile or rehearsing a deployment. Record results against the application's actual web, worker and scheduler processes; a passing library matrix establishes only its tested profiles. Application upgrades and deployment execution belong to the integrating application.

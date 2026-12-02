@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Services;
 
 use Closure;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
@@ -13,6 +12,7 @@ use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation as PaymentOperation;
 use Jojeringnax\AirwallexLaravel\Payments\Observations;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use SensitiveParameter;
 
 /** Explicit consumer release of an unknown creation; never proof of noncreation. */
@@ -29,7 +29,7 @@ class CreationRetries
         if ($actor === '' || strlen($actor) > 255 || $reason === '' || strlen($reason) > 2048) {
             throw new ConflictException('A bounded actor and reason are required for creation retry.');
         }
-        DB::transaction(function () use ($operation, $actor, $reason): void {
+        Database::connection()->transaction(function () use ($operation, $actor, $reason): void {
             app(CommitGuard::class)->assertMayCommit();
             if ($this->quarantined($operation)) {
                 return;
@@ -49,7 +49,7 @@ class CreationRetries
                 'released_at' => now()->utc()->format('Y-m-d\TH:i:s.uP'), 'outcome' => 'unknown'],
         ])->save();
         if ($old instanceof PaymentOperation) {
-            DB::table('airwallex_payment_intents')->where('operation_id', $old->getKey())->update(['order_reservation' => null]);
+            Database::connection()->table('airwallex_payment_intents')->where('operation_id', $old->getKey())->update(['order_reservation' => null]);
             app(Observations::class)->record($old, ['status' => 'SUPERSEDED_UNKNOWN_CREATION']);
         } else {
             ModelRegistry::query('subscription_slot')->where('operation_id', $old->getKey())->whereNull('subscription_id')->delete();
@@ -62,9 +62,9 @@ class CreationRetries
     {
         $context = $operation instanceof PaymentOperation ? app(Context::class) : app(BillingContext::class);
         $context->assertModel($operation);
-        if (DB::transactionLevel() > 0) {
+        if (Database::connection()->transactionLevel() > 0) {
             $table = $operation instanceof PaymentOperation ? 'airwallex_payment_customers' : ModelRegistry::make('customer')->getTable();
-            DB::table($table)->where('id', $operation->getAttribute('customer_id'))->lockForUpdate()->first();
+            Database::connection()->table($table)->where('id', $operation->getAttribute('customer_id'))->lockForUpdate()->first();
             $query = $operation->newQuery()->whereKey($operation->id);
             $query->lockForUpdate();
             $current = $query->firstOrFail();
@@ -77,7 +77,7 @@ class CreationRetries
             return false;
         }
         if ($candidate !== null) {
-            DB::transaction(function () use ($operation, $candidate): void {
+            Database::connection()->transaction(function () use ($operation, $candidate): void {
                 if ($operation instanceof PaymentOperation) {
                     app(Observations::class)->record($operation, ['remote_id' => $candidate, 'status' => 'SUPERSEDED_CREATION_LOCATOR']);
                 } else {

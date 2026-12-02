@@ -6,7 +6,6 @@ namespace Jojeringnax\AirwallexLaravel\Services;
 
 use DateTimeImmutable;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
@@ -15,6 +14,7 @@ use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Models\SubscriptionTransition;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Timestamp;
 use Throwable;
 
@@ -52,7 +52,7 @@ class SubscriptionTransitionManager
         // The index is only an early candidate filter; exact arbitrary fractional comparison decides eligibility.
         $indexedTime = new DateTimeImmutable(preg_replace('/(\.\d{6})\d+/', '$1', $effectiveAt));
         try {
-            return DB::transaction(function () use ($subscription, $actionKey, $effectiveAt, $expiresAt, $hash, $intent, $indexedTime, $replaces): SubscriptionTransition {
+            return Database::connection()->transaction(function () use ($subscription, $actionKey, $effectiveAt, $expiresAt, $hash, $intent, $indexedTime, $replaces): SubscriptionTransition {
                 app(CommitGuard::class)->assertMayCommit();
                 ModelRegistry::query('customer')->whereKey($subscription->customer_id)->lockForUpdate()->firstOrFail();
                 $current = ModelRegistry::query('subscription')->findOrFail($subscription->id);
@@ -97,7 +97,7 @@ class SubscriptionTransitionManager
     {
         $this->context->assertModel($transition);
 
-        return DB::transaction(function () use ($transition): SubscriptionTransition {
+        return Database::connection()->transaction(function () use ($transition): SubscriptionTransition {
             app(CommitGuard::class)->assertMayCommit();
             $transition = ModelRegistry::query('subscription_transition')->findOrFail($transition->id);
             $this->context->assertModel($transition);

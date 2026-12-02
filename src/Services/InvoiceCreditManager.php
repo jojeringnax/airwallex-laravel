@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Services;
 
-use Illuminate\Support\Facades\DB;
 use Jojeringnax\Airwallex\Client;
 use Jojeringnax\Airwallex\Resource\Billing\CreditNotes;
 use Jojeringnax\AirwallexLaravel\BillingContext;
@@ -18,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Models\Subscription;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\Pages;
 use Jojeringnax\AirwallexLaravel\Support\Routing;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
@@ -194,7 +194,7 @@ class InvoiceCreditManager
             }
             $this->mapping($invoice);
         } catch (Throwable $error) {
-            DB::transaction(function () use ($operation): void {
+            Database::connection()->transaction(function () use ($operation): void {
                 app(CommitGuard::class)->assertMayCommit();
                 if (ModelRegistry::query('operation')->whereKey($operation->id)->where('status', 'prepared')->update(['status' => 'failed', 'lock_key' => null, 'error_code' => 'preflight_rejected']) !== 1) {
                     throw new AmbiguousOperationException($operation->id);
@@ -287,7 +287,7 @@ class InvoiceCreditManager
                 }
             }
         }
-        DB::transaction(function () use ($invoice, $operation, $note, $proof): void {
+        Database::connection()->transaction(function () use ($invoice, $operation, $note, $proof): void {
             app(CommitGuard::class)->assertMayCommit();
             ModelRegistry::query('customer')->whereKey($operation->customer_id)->lockForUpdate()->firstOrFail();
             app(CreationRetries::class)->assertCurrent($operation);

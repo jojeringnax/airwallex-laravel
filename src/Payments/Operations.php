@@ -6,17 +6,20 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Closure;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Jojeringnax\Airwallex\Exception\ApiException;
 use Jojeringnax\Airwallex\Exception\ValidationException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
+use Jojeringnax\AirwallexLaravel\Exception\RejectedOperationException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Throwable;
 
@@ -30,7 +33,7 @@ class Operations
         self::validateKey($key);
         $hash = hash('sha256', CanonicalJson::encode([$customer->id, $kind, $target, $specification ?? $intent]));
         try {
-            return DB::transaction(function () use ($customer, $key, $kind, $intent, $target, $lock, $hash): Operation {
+            return Database::connection()->transaction(function () use ($customer, $key, $kind, $intent, $target, $lock, $hash): Operation {
                 app(CommitGuard::class)->assertMayCommit();
                 $query = Customer::query()->whereKey($customer->id);
                 $query->lockForUpdate();
@@ -68,15 +71,20 @@ class Operations
         }
     }
 
-    /** @param Closure():array $write @param Closure(array,Operation):mixed $confirm */
-    public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null): mixed
+    /**
+     * @param  Closure():array  $write
+     * @param  Closure(array,Operation):mixed  $confirm
+     * @param  null|Closure(string):(Closure():bool|null)  $rejectionProof
+     */
+    public function execute(Operation $operation, Closure $write, Closure $confirm, ?Closure $beforeClaim = null, ?Closure $rejectionProof = null): mixed
     {
+        Database::assertOutsideTransaction();
         $this->context->assertModel($operation);
         // SDK construction validates local configuration without authentication or HTTP.
         // A local setup failure therefore leaves the original command safely prepared.
         app(Client::class);
         app(CreationRetries::class)->assertCurrent($operation);
-        DB::transaction(function () use ($operation, $beforeClaim): void {
+        Database::connection()->transaction(function () use ($operation, $beforeClaim): void {
             app(CommitGuard::class)->assertMayCommit();
             $query = Customer::query()->whereKey($operation->customer_id);
             $query->lockForUpdate();
@@ -97,9 +105,12 @@ class Operations
             if (! is_string($remote['id'] ?? null) || $remote['id'] === '') {
                 throw new EvidenceException('Payments response has no resource identity.');
             }
+            if ($operation->target_id !== null) {
+                Proof::identity($remote, $operation->target_id, $this->context);
+            }
             // Persist identity before any further HTTP or interpretation of the result.
-            if ($operation->kind === 'intent.create') {
-                // Recovery may have committed the original Intent while the acknowledgement was in flight.
+            if (in_array($operation->kind, ['intent.create', 'customer.create', 'refund.create'], true)) {
+                // Recovery may have committed the original resource while the acknowledgement was in flight.
                 Operation::query()->whereKey($operation->id)->whereNull('remote_id')->update(['remote_id' => $remote['id']]);
                 if ($operation->refresh()->remote_id !== $remote['id']) {
                     throw new EvidenceException('Payments creation response contradicts the retained resource identity.');
@@ -108,9 +119,6 @@ class Operations
                 $operation->refresh()->forceFill(['remote_id' => $remote['id']])->save();
             }
             app(CreationRetries::class)->assertCurrent($operation, $remote['id']);
-            if ($operation->target_id !== null && $remote['id'] !== $operation->target_id) {
-                throw new EvidenceException('Payments mutation response contradicts the original target.');
-            }
             $result = app(CommitGuard::class)->during(
                 fn () => app(CreationRetries::class)->assertCurrent($operation),
                 fn () => $confirm($remote, $operation),
@@ -121,6 +129,10 @@ class Operations
 
             return $result;
         } catch (Throwable $exception) {
+            if (! $responded && $exception instanceof ApiException && $rejectionProof !== null
+                && $this->recordRejection($operation, $exception, $rejectionProof)) {
+                throw new RejectedOperationException($operation->id, $exception->httpStatus(), $exception->providerCode());
+            }
             $definite = $exception instanceof ValidationException && ! $responded;
             try {
                 Operation::query()->whereKey($operation->id)->where('status', 'in_flight')->update([
@@ -137,12 +149,51 @@ class Operations
         }
     }
 
+    /** @param Closure(string):(Closure():bool|null) $proof */
+    private function recordRejection(Operation $operation, ApiException $error, Closure $proof): bool
+    {
+        $code = $error->providerCode();
+        if ($error->httpStatus() !== 400 || $code === null) {
+            return false;
+        }
+        try {
+            $unchanged = $proof($code);
+            if ($unchanged === null) {
+                return false;
+            }
+
+            return Database::connection()->transaction(function () use ($operation, $error, $code, $unchanged): bool {
+                app(CommitGuard::class)->assertMayCommit();
+                $customers = Customer::query()->whereKey($operation->customer_id);
+                $customers->lockForUpdate();
+                $customer = $customers->firstOrFail();
+                $this->context->assertModel($customer);
+                $operations = Operation::query()->whereKey($operation->id);
+                $operations->lockForUpdate();
+                $current = $operations->firstOrFail();
+                if ($current->status !== 'in_flight' || $current->remote_id !== null || ! $unchanged()) {
+                    return false;
+                }
+                $current->forceFill([
+                    'status' => 'failed', 'error_code' => 'provider_rejected', 'lock_key' => null,
+                    'provider_http_status' => $error->httpStatus(), 'provider_error_code' => $code,
+                ])->save();
+
+                return true;
+            });
+        } catch (Throwable) {
+            // An unverified or unrecorded refusal retains the original reservation.
+            return false;
+        }
+    }
+
     public function succeed(Operation $operation): void
     {
         $this->context->assertModel($operation);
         app(CommitGuard::class)->assertMayCommit();
         app(CreationRetries::class)->assertCurrent($operation);
-        Operation::query()->whereKey($operation->id)->update(['status' => 'succeeded', 'lock_key' => null, 'error_code' => null]);
+        Operation::query()->whereKey($operation->id)->whereIn('status', ['in_flight', 'ambiguous', 'acknowledged'])
+            ->update(['status' => 'succeeded', 'lock_key' => null, 'error_code' => null]);
     }
 
     public static function validateKey(string $key): void
@@ -156,6 +207,14 @@ class Operations
     public function rejectPrepared(Operation $operation): void
     {
         $this->context->assertModel($operation);
-        Operation::query()->whereKey($operation->id)->where('status', 'prepared')->update(['status' => 'failed', 'lock_key' => null, 'error_code' => 'precondition_failed']);
+        Database::connection()->transaction(function () use ($operation): void {
+            app(CommitGuard::class)->assertMayCommit();
+            $rejected = Operation::query()->whereKey($operation->id)->where('status', 'prepared')->update([
+                'status' => 'failed', 'lock_key' => null, 'error_code' => 'precondition_failed',
+            ]);
+            if ($rejected === 1 && $operation->kind === 'intent.create') {
+                Intent::query()->where('operation_id', $operation->id)->whereNull('remote_id')->update(['order_reservation' => null]);
+            }
+        });
     }
 }

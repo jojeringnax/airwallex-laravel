@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
+use Closure;
+use Jojeringnax\AirwallexLaravel\Exception\CreationCandidateNotFoundException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Timestamp;
@@ -69,5 +71,29 @@ final class Proof
         }
 
         return $page['items'];
+    }
+
+    /** A listing supplies a locator. The caller still proves the original creation from Retrieve. */
+    public static function singleCreationCandidate(Closure $list, Closure $validate): string
+    {
+        $candidate = null;
+        $pageNumber = 0;
+        do {
+            $page = $list($pageNumber++);
+            $items = self::pageItems($page);
+            $hasMore = $page['has_more'] ?? null;
+            if (! is_bool($hasMore) || ($items === [] && ($hasMore || $pageNumber > 1))) {
+                throw new EvidenceException('Payments creation discovery pagination is incomplete.');
+            }
+            foreach ($items as $item) {
+                if ($candidate !== null) {
+                    throw new EvidenceException('Payments creation discovery did not identify a unique candidate.');
+                }
+                $candidate = $item['id'];
+                $validate($item);
+            }
+        } while ($hasMore);
+
+        return $candidate ?? throw new CreationCandidateNotFoundException('Payments creation discovery returned no candidate.');
     }
 }

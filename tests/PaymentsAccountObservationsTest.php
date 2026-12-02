@@ -8,11 +8,14 @@ use GuzzleHttp\Psr7\Response;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
+use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
 use Jojeringnax\AirwallexLaravel\Payments;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
 use Jojeringnax\AirwallexLaravel\Payments\Deposits;
+use Jojeringnax\AirwallexLaravel\Payments\Disputes;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Deposit;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Dispute;
@@ -115,7 +118,7 @@ class PaymentsAccountObservationsTest extends TestCase
         self::assertSame([], $this->statuses('airwallex_payment_disputes'));
     }
 
-    public function test_dispute_read_and_cursor_recover_owned_attempt_and_reject_mismatched_intent(): void
+    public function test_dispute_recovery_pages_find_owned_attempts_and_discover_only_owned_disputes(): void
     {
         $attemptOnly = [...$this->dispute('dst-attempt'), 'payment_intent_id' => null, 'payment_attempt_id' => 'att-owned'];
         $this->http->responses[] = FakeHttpClient::json(['items' => [$attemptOnly], 'page_after' => 'Y3Vyc29y']);
@@ -137,6 +140,36 @@ class PaymentsAccountObservationsTest extends TestCase
         self::assertSame(['payment_intent_id' => 'int-owned', 'from_updated_at' => self::START, 'to_updated_at' => self::END, 'page' => '0', 'size' => '100'], $request);
         parse_str($this->http->requests[4]->getUri()->getQuery(), $request);
         self::assertSame($first['nextCursor'], $request['page']);
+
+        $discovered = $this->dispute('dst-discovered');
+        $unknown = [...$this->dispute('dst-unknown'), 'payment_intent_id' => 'int-outside', 'customer_id' => 'cus-outside'];
+        $foreign = [...$this->dispute('dst-foreign'), 'connected_account_id' => 'acct-outside'];
+        $deliveries = [];
+        Event::listen(PaymentObserved::class, static function (PaymentObserved $event) use (&$deliveries): void {
+            if ($event->resourceType === 'airwallex_payment_disputes') {
+                $deliveries[] = $event->payload['remote_id'];
+            }
+        });
+        $this->http->responses[] = FakeHttpClient::json(['items' => [$discovered, $unknown, $foreign], 'page_after' => 'YWNjb3VudA==']);
+        $this->http->responses[] = FakeHttpClient::json($discovered);
+        $this->http->responses[] = FakeHttpClient::json($unknown);
+        $account = app(Disputes::class)->accountPage(self::START, self::END, pageSize: 20);
+        self::assertSame(['dst-unknown', 'dst-foreign'], $account['unknown']);
+        self::assertSame(['dst-discovered'], array_map(fn (Dispute $item) => $item->remote_id, $account['items']));
+        self::assertSame('YWNjb3VudA==', $account['nextCursor']);
+        parse_str($this->http->requests[5]->getUri()->getQuery(), $request);
+        self::assertSame(['from_updated_at' => self::START, 'to_updated_at' => self::END, 'page' => '0', 'size' => '20'], $request);
+
+        $this->http->responses[] = FakeHttpClient::json(['items' => [$discovered]]);
+        $this->http->responses[] = FakeHttpClient::json($discovered);
+        $this->artisan('airwallex:payments-recover', ['--family' => 'dispute-discovery', '--from' => self::START,
+            '--to' => self::END, '--cursor' => $account['nextCursor'], '--limit' => 20])
+            ->expectsOutput('{"family":"dispute-discovery","count":1,"unknown_count":0,"next_cursor":null}')
+            ->assertSuccessful();
+        parse_str($this->http->requests[8]->getUri()->getQuery(), $request);
+        self::assertSame(['from_updated_at' => self::START, 'to_updated_at' => self::END, 'page' => $account['nextCursor'], 'size' => '20'], $request);
+        self::assertSame(['dst-discovered'], $deliveries);
+        self::assertSame(2, Dispute::count());
 
         $this->http->responses[] = FakeHttpClient::json([...$this->dispute('dst-outside'), 'payment_intent_id' => 'int-outside']);
         $this->expectException(OwnershipException::class);

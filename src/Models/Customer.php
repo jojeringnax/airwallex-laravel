@@ -10,6 +10,8 @@ use Illuminate\Support\Collection;
 use Jojeringnax\AirwallexLaravel\Invoice;
 use Jojeringnax\AirwallexLaravel\ModelRegistry;
 use Jojeringnax\AirwallexLaravel\Services\InvoiceManager;
+use Jojeringnax\AirwallexLaravel\Support\BillableRelation;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 
 /**
  * @property string $billable_type
@@ -29,7 +31,19 @@ class Customer extends BillingModel
 
     public function billable(): MorphTo
     {
-        return $this->morphTo();
+        if (Database::name() === null) {
+            return $this->morphTo();
+        }
+
+        $type = $this->getAttributeFromArray('billable_type');
+        if ($type === null || $type === '') {
+            return new BillableRelation($this->newQuery()->setEagerLoads([]), $this, 'billable_id', null, 'billable_type', 'billable');
+        }
+
+        $class = static::getActualClassNameForMorph($type);
+        $billable = new $class;
+
+        return new BillableRelation($billable->newQuery(), $this, 'billable_id', $billable->getKeyName(), 'billable_type', 'billable');
     }
 
     /** @return HasMany<Subscription, $this> */

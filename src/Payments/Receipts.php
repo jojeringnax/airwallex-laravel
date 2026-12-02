@@ -7,16 +7,20 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 use Illuminate\Contracts\Bus\Dispatcher;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jojeringnax\Airwallex\Webhook\WebhookEvent;
 use Jojeringnax\Airwallex\Webhook\WebhookVerifier;
+use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
+use Jojeringnax\AirwallexLaravel\Exception\StaleObservationException;
 use Jojeringnax\AirwallexLaravel\Payments\Jobs\ProcessReceipt;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Receipt;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
+use Jojeringnax\AirwallexLaravel\Services\ReceiptOutcome;
+use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use SensitiveParameter;
 use Throwable;
@@ -40,7 +44,7 @@ class Receipts
         $metadata = $this->inspect($rawBody, $version);
         for ($attempt = 0; $attempt < 2; $attempt++) {
             try {
-                return DB::transaction(function () use ($metadata, $digest, $rawBody): Receipt {
+                return Database::connection()->transaction(function () use ($metadata, $digest, $rawBody): Receipt {
                     /** @var Receipt|null $existing */
                     $existing = $this->query()->where('event_id', $metadata['eventId'])->first();
                     if ($existing) {
@@ -96,7 +100,7 @@ class Receipts
     {
         $receipt = $this->load($receiptId);
         $token = (string) Str::uuid();
-        $changed = $this->eligible()->whereKey($receiptId)->update(['status' => 'processing', 'lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($this->leaseSeconds()), 'attempts' => DB::raw('attempts + 1'), 'last_error' => null]);
+        $changed = $this->eligible()->whereKey($receiptId)->update(['status' => 'processing', 'lease_token' => $token, 'lease_until' => now()->utc()->addSeconds($this->leaseSeconds()), 'attempts' => Database::connection()->raw('attempts + 1'), 'last_error' => null]);
         if ($changed !== 1) {
             return $this->load($receipt);
         }
@@ -104,11 +108,18 @@ class Receipts
         try {
             $this->assertLease($receipt->id, $token, $receipt->digest);
             $processor = app(WebhookProcessor::class);
-            $outcome = app(CommitGuard::class)->during(fn () => $this->assertLease($receipt->id, $token, $receipt->digest), fn () => $processor->process($receipt));
+            $outcome = $this->observe($processor, $receipt, $token);
+            if ($outcome === null) {
+                $this->lease($receipt->id, $token, $receipt->digest)->update([
+                    'status' => 'pending', 'last_error' => 'observation_conflict', 'lease_token' => null, 'lease_until' => null,
+                ]);
+
+                return $this->load($receipt);
+            }
             if (! in_array($outcome->status, [...self::TERMINAL, 'failed'], true)) {
                 throw new EvidenceException('Receipt processing returned an unsupported classification.');
             }
-            DB::transaction(function () use ($receipt, $token, $processor, $outcome): void {
+            Database::connection()->transaction(function () use ($receipt, $token, $processor, $outcome): void {
                 $this->assertLease($receipt->id, $token, $receipt->digest);
                 $changed = $this->lease($receipt->id, $token, $receipt->digest)->update(['status' => $outcome->status, 'last_error' => $this->reason($outcome->reason), 'lease_token' => null, 'lease_until' => null]);
                 if ($changed !== 1) {
@@ -125,6 +136,25 @@ class Receipts
         }
 
         return $this->load($receipt);
+    }
+
+    private function observe(WebhookProcessor $processor, Receipt $receipt, string $token): ?ReceiptOutcome
+    {
+        for ($read = 0; $read < 3; $read++) {
+            $this->assertLease($receipt->id, $token, $receipt->digest);
+            try {
+                return app(CommitGuard::class)->during(
+                    fn () => $this->assertLease($receipt->id, $token, $receipt->digest),
+                    fn () => $processor->process($receipt),
+                );
+            } catch (ConcurrentObservationException|StaleObservationException|AmbiguousOperationException $error) {
+                if ($error instanceof AmbiguousOperationException && ! in_array($error->causeCategory, ['concurrent_observation', 'stale_observation'], true)) {
+                    throw $error;
+                }
+            }
+        }
+
+        return null;
     }
 
     public function requestReplay(Receipt|string $receipt): Receipt

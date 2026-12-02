@@ -69,7 +69,7 @@ class PaymentsServiceProvider extends ServiceProvider
     {
         $this->loadRoutesFrom(__DIR__.'/../../routes/payments.php');
         if ($this->app->runningInConsole()) {
-            $this->commands([RecoveryCommand::class]);
+            $this->commands([RecoveryCommand::class, ReleaseOperationCommand::class]);
         }
     }
 }
