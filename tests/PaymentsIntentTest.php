@@ -1033,6 +1033,9 @@ class PaymentsIntentTest extends TestCase
             $state['status'] = $intentStatus;
             $state['captured_amount'] = $captured;
             $state['latest_payment_attempt'] = ['id' => 'attempt-new'];
+            if ($intentStatus === 'REQUIRES_CUSTOMER_ACTION') {
+                $state['next_action'] = ['type' => 'redirect_iframe', 'method' => 'GET', 'url' => 'https://example.test/method-challenge'];
+            }
         };
         if ($httpStatus !== null) {
             $this->writeError = [$httpStatus, 'issuer_declined'];
@@ -1061,6 +1064,17 @@ class PaymentsIntentTest extends TestCase
         self::assertSame($attemptStatus, $attempt?->status);
         self::assertSame($captured, $attempt?->capturedAmount);
         self::assertSame(2, $this->writes());
+        if ($method && $intentStatus === 'REQUIRES_CUSTOMER_ACTION') {
+            $bootstrap = $this->payments->intentBootstrap($intent);
+            self::assertSame('https://example.test/method-challenge', $bootstrap->expose()['next_action']['url']);
+            self::assertStringNotContainsString('example.test', json_encode($bootstrap, JSON_THROW_ON_ERROR));
+            self::assertStringNotContainsString('example.test', var_export($bootstrap->__debugInfo(), true));
+            self::assertArrayNotHasKey('next_action', $bootstrap->intent->snapshot);
+            $this->attempts['attempt-new']['status'] = 'PAID';
+            $this->advance(['status' => 'SUCCEEDED', 'captured_amount' => '10.00']);
+            self::assertTrue($this->payments->continueIntent($intent)->paid());
+            self::assertSame(2, $this->writes());
+        }
         if ($httpStatus === 400) {
             $this->writeError = null;
             $this->attempts['next-attempt'] = [...$this->attempts['attempt-new'], 'id' => 'next-attempt', 'status' => 'AUTHORIZED'];
@@ -1080,6 +1094,7 @@ class PaymentsIntentTest extends TestCase
             'manual authorization' => ['REQUIRES_CAPTURE', 'AUTHORIZED', '0.00', false],
             'automatic capture before settlement' => ['SUCCEEDED', 'CAPTURE_REQUESTED', '10.00', true],
             'customer-present Method authorization' => ['REQUIRES_CAPTURE', 'AUTHORIZED', '0.00', false, true],
+            'customer-present Method challenge' => ['REQUIRES_CUSTOMER_ACTION', 'AUTHENTICATION_REDIRECTED', '0.00', false, true],
             'successful transport with failed attempt' => ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00', false],
             'definite issuer refusal with failed attempt' => ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00', false, false, 400],
         ];
