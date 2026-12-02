@@ -220,6 +220,7 @@ class Intents
     /** Merchant-initiated saved-instrument charge; no raw card credentials accepted. */
     public function confirmWithConsent(Customer $customer, Intent $intent, string $key, string $consentId, array $options = []): Intent
     {
+        Database::assertOutsideTransaction();
         $customer = $this->confirmedCustomer($customer);
         $this->options($options, ['return_url', 'payment_method_options']);
         if ($this->requiresInstrumentProof($key)) {
@@ -232,6 +233,7 @@ class Intents
     /** Customer-present tokenized method, collected by an eligible authorized browser client. */
     public function confirmWithMethod(Customer $customer, Intent $intent, string $key, string $methodId, array $options = []): Intent
     {
+        Database::assertOutsideTransaction();
         $this->options($options, ['return_url', 'payment_method_options', 'device_data']);
         $customer = $this->confirmedCustomer($customer);
         if ($this->requiresInstrumentProof($key)) {
@@ -249,11 +251,15 @@ class Intents
 
     public function capture(Customer $customer, Intent $intent, string $key, mixed $amount): Intent
     {
+        Database::assertOutsideTransaction();
+
         return $this->action($customer, $intent, $key, 'capture', ['amount' => Amount::canonical($amount, $intent->currency)]);
     }
 
     public function cancel(Customer $customer, Intent $intent, string $key, ?string $reason = null): Intent
     {
+        Database::assertOutsideTransaction();
+
         return $this->action($customer, $intent, $key, 'cancel', $reason === null ? [] : ['cancellation_reason' => $reason]);
     }
 
@@ -324,7 +330,6 @@ class Intents
 
     private function action(Customer $customer, Intent $intent, string $key, string $action, array $body, ?string $consentId = null, ?string $methodId = null): Intent
     {
-        Database::assertOutsideTransaction();
         $customer = $this->confirmedCustomer($customer);
         $intent = $this->owned($customer, $intent);
         if ($intent->remote_id === null) {

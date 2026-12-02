@@ -22,7 +22,7 @@ Include the `billing` path for the `all` profile. Use the same connection and pa
 
 Use a separate SQLite file for the package if the host may also write during the transaction. SQLite allows one writer per file. With MySQL, two connections can share a database when the host transaction leaves package rows unlocked. [SQLite isolation](https://www.sqlite.org/isolation.html)
 
-Pass an already committed billable identity and keep the original action key available independently of the host transaction. The Airwallex request and package journal can survive a host rollback. A `PaymentObserved` listener can receive the package's committed projection before the host transaction commits. Handle observations against committed application state, including cases where the host transaction rolls back.
+Pass an already committed billable identity and keep the original action key available independently of the host transaction. The Airwallex request and package journal can survive a host rollback. The package submits its observation job after its own commit. A `PaymentObserved` listener can receive the committed projection before the host transaction commits, depending on Laravel queue and listener settings. Handle observations against committed application state, including cases where the host transaction rolls back. If a Laravel queue defers dispatch until the host transaction ends and the host rolls back, the observation remains available for scheduled delivery.
 
 ## Application runtime checklist
 

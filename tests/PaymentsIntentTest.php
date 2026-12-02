@@ -671,9 +671,20 @@ class PaymentsIntentTest extends TestCase
     public function test_saved_card_claim_rechecks_revocation_after_canonical_preflight_without_a_charge(): void
     {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
-        $instrument = Instrument::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id,
-            'remote_id' => 'consent-owned', 'method_id' => 'method-owned', 'status' => 'VERIFIED', 'method_status' => 'CREATED', 'method_type' => 'card',
-            'next_triggered_by' => 'merchant', 'merchant_trigger_reason' => 'unscheduled', 'snapshot' => ['consent' => ['updated_at' => '2026-11-11T12:00:00Z']]]);
+        $instrument = $this->payments->completeCardSetup('consent-owned', 'method-owned');
+        $requests = count($this->requests);
+        DB::transaction(function () use ($intent, $instrument, $requests): void {
+            foreach (['confirmIntent' => $instrument->remote_id, 'confirmIntentWithMethod' => $instrument->method_id] as $confirm => $id) {
+                try {
+                    $this->payments->{$confirm}($intent, 'blocked-confirm', $id);
+                    self::fail('An open package database transaction must reject confirmation.');
+                } catch (OpenTransactionException) {
+                    self::assertCount($requests, $this->requests);
+                    self::assertSame($instrument->revision, $instrument->fresh()->revision);
+                    self::assertSame(1, Operation::count());
+                }
+            }
+        });
         $this->beforeRead = function () use ($instrument): void {
             if (Operation::where('kind', 'intent.confirm')->where('status', 'prepared')->exists()) {
                 $instrument->forceFill(['revoked_at' => now()])->save();
