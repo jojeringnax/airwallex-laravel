@@ -19,7 +19,30 @@ final readonly class PaymentAttempt
         public ?string $consentId,
         public ?string $methodId,
         public ?string $capturedAmount = null,
+        public ?string $merchantAdviceCode = null,
     ) {}
+
+    public function retryAdvice(): string
+    {
+        if ($this->status !== 'FAILED') {
+            return 'unknown';
+        }
+        if (strtolower($this->cardBrand ?? '') === 'mastercard' && $this->merchantAdviceCode !== null) {
+            return match ($this->merchantAdviceCode) {
+                '01' => in_array($this->issuerCode, ['00', '05', '14', '51', '54', '79', '82'], true) ? 'do_not_retry' : 'unknown',
+                '02' => in_array($this->issuerCode, ['51', '79', '82', '83'], true) ? 'retry_later' : 'unknown',
+                '03' => in_array($this->issuerCode, ['05', '14', '51', '54', '79', '82', '83'], true) ? 'do_not_retry' : 'unknown',
+                '21' => $this->issuerCode === '05' ? 'do_not_retry' : 'unknown',
+                default => 'unknown',
+            };
+        }
+
+        return match ($this->declineCode ?? $this->failureCode) {
+            'authentication_declined' => 'authentication_required',
+            'risk_declined', 'card_brand_not_supported' => 'do_not_retry',
+            default => 'unknown',
+        };
+    }
 
     public function outcome(): string
     {

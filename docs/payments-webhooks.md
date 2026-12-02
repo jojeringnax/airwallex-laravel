@@ -26,6 +26,8 @@ Canonical projections and `airwallex_payment_observations` commit together. Afte
 
 Listeners deduplicate delivery IDs and separately reconcile financial identity/cumulative captured values. Identical canonical observations retain their delivery row; a crash after listener execution but before acknowledgement can redeliver that same ID. Accepted and settled observations of one Refund share `refund/REMOTE_ID`; they are not two refund credits. Partial captures can increase one Intent's cumulative total, so account for new confirmed amounts without duplicating earlier amounts. PENDING/review/action-required/failed/cancelled or unknown statuses never become payment completion by event naming. Laravel queued listeners have separate retries/failed-jobs: an acknowledged outbox means successful enqueueing, not that a queued listener finished. No event is a financial command.
 
+Intent observations include `payment_attempt_id` and `payment_attempt_status` when the canonical Intent supplies a latest Attempt identity and status. A new failed attempt can deliver an observation even when the Intent stays in `REQUIRES_PAYMENT_METHOD`. The feed observes the latest canonical Attempt visible at each read. If several attempts finish between reads, use the SDK Attempt list for complete history. The first enriched observation of an existing Intent may produce one additional delivery under its unchanged `financial_identity`.
+
 Manual bounded reads/recovery use `airwallex:payments-recover`:
 
 | Options | Behavior |

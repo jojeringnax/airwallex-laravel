@@ -186,16 +186,42 @@ class PaymentsWebhookTest extends TestCase
         $this->postDelivery($body);
         self::assertSame($count, count($http->requests));
         self::assertSame(0, DB::table('jobs')->count());
-        $this->state = [...$this->state, 'status' => 'SUCCEEDED', 'captured_amount' => '10.00', 'updated_at' => '2026-11-11T09:00:02Z'];
+        foreach (['attempt-one', 'attempt-two'] as $index => $attemptId) {
+            $this->state = [...$this->state, 'status' => 'REQUIRES_PAYMENT_METHOD', 'updated_at' => '2026-11-11T09:00:0'.($index + 2).'Z',
+                'latest_payment_attempt' => ['id' => $attemptId, 'status' => 'FAILED']];
+            $failedBody = $this->body('failed-'.$attemptId, ['name' => 'payment_intent.payment_failed']);
+            $this->postDelivery($failedBody);
+            $this->work('payment-receipts');
+            $this->postDelivery($failedBody);
+            $this->work('payment-events');
+            self::assertCount($index + 2, $observed);
+            self::assertSame($attemptId, $observed[$index + 1][1]['payment_attempt_id']);
+            self::assertSame('FAILED', $observed[$index + 1][1]['payment_attempt_status']);
+            self::assertSame('payment_intent/int-one', $observed[$index + 1][1]['financial_identity']);
+        }
+        unset($this->state['latest_payment_attempt']['status']);
+        $sparse = $this->postDelivery($this->body('failed-sparse', ['name' => 'payment_intent.payment_failed']));
+        $this->work('payment-receipts');
+        $this->work('payment-events');
+        self::assertSame('processed', $sparse->fresh()->status);
+        self::assertCount(3, $observed);
+        $this->state['latest_payment_attempt']['status'] = 'AUTHORIZED';
+        $contradictory = $this->postDelivery($this->body('attempt-contradiction', ['name' => 'payment_intent.updated']));
+        $this->work('payment-receipts');
+        $this->work('payment-events');
+        self::assertSame('failed', $contradictory->fresh()->status);
+        self::assertCount(3, $observed);
+        $this->state = [...$this->state, 'status' => 'SUCCEEDED', 'captured_amount' => '10.00', 'updated_at' => '2026-11-11T09:00:04Z',
+            'latest_payment_attempt' => ['id' => 'attempt-three', 'status' => 'CAPTURE_REQUESTED']];
         $paidReceipt = $this->postDelivery($this->body('event-paid', ['name' => 'payment_intent.updated']));
         $interleave = fn () => app(Intents::class)->reconcile($this->customer, $this->intent);
         $this->work('payment-receipts');
         $this->work('payment-events');
         self::assertSame('processed', $paidReceipt->fresh()->status);
         self::assertTrue($this->intent->fresh()->paid());
-        self::assertCount(2, $observed);
-        self::assertNotSame($observed[0][0], $observed[1][0]);
-        self::assertSame('payment_intent/int-one', $observed[1][1]['financial_identity']);
+        self::assertCount(4, $observed);
+        self::assertNotSame($observed[1][0], $observed[2][0]);
+        self::assertSame('payment_intent/int-one', $observed[3][1]['financial_identity']);
         self::assertStringNotContainsString('PRIVATE', json_encode($observed, JSON_THROW_ON_ERROR));
         $terminalReadCount = count($http->requests);
         self::assertSame(0, Artisan::call('airwallex:payments-recover', ['--family' => 'intent']));

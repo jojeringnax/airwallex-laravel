@@ -333,7 +333,7 @@ class Refunds
         $this->observations->record($current, [
             'remote_id' => $current->remote_id, 'status' => $current->status, 'amount' => $current->amount, 'currency' => $current->currency,
             'payment_intent_id' => $intent->remote_id, 'financial_identity' => 'refund/'.$current->remote_id,
-            ...($providerCreated ? ['origin' => $current->origin()] : []),
+            ...($providerCreated ? ['origin' => $current->origin()] : ['operation_id' => $current->operation_id]),
         ]);
 
         return $current->refresh();

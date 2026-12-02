@@ -25,7 +25,7 @@ class Observations
         $allowed = [
             'remote_id', 'status', 'amount', 'currency', 'captured_amount', 'payment_intent_id', 'financial_identity',
             'method_status', 'payment_method_id', 'revoked_at', 'origin', 'payment_attempt_id', 'stage', 'due_at',
-            'provider_updated_at', 'global_account_id', 'provider_created_at', 'settled_at',
+            'provider_updated_at', 'global_account_id', 'provider_created_at', 'settled_at', 'payment_attempt_status', 'operation_id',
         ];
         if (array_diff(array_keys($payload), $allowed) !== [] || array_filter($payload, fn ($value) => $value !== null && ! is_string($value)) !== []) {
             throw new ConflictException('Payments observation payload must contain safe financial classifications.');

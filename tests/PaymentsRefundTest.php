@@ -231,19 +231,30 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(2, $this->writes());
     }
 
-    public function test_returned_id_is_durable_before_readback_failure_and_known_recovery_never_posts_again(): void
+    #[DataProvider('refundRecoveryFailures')]
+    public function test_recovery_correlates_original_refund_without_another_request(bool $lostResponse): void
     {
-        $this->failRead = true;
+        $this->timeoutWrite = $lostResponse;
+        $this->failRead = ! $lostResponse;
         try {
             $this->payments->refundIntent($this->intent, 'read-failure', '20');
             self::fail('Failed confirmation was treated as complete.');
         } catch (AmbiguousOperationException) {
             $operation = Operation::where('action_key', 'read-failure')->firstOrFail();
-            self::assertSame('refund-1', $operation->remote_id);
+            self::assertSame($lostResponse ? null : 'refund-1', $operation->remote_id);
+            self::assertSame($operation->id, $this->payments->refundOperationId('read-failure'));
         }
-        $refund = $this->payments->refundIntent($this->intent, 'read-failure', '20');
+        $refund = $lostResponse
+            ? $this->payments->recoverRefund($operation->id, 'refund-1')
+            : $this->payments->refundIntent($this->intent, 'read-failure', '20');
         self::assertSame('refund-1', $refund->remote_id);
+        self::assertSame($operation->id, Observation::where('resource_id', $refund->id)->sole()->payload['operation_id']);
         self::assertSame(1, $this->writes());
+    }
+
+    public static function refundRecoveryFailures(): array
+    {
+        return ['missing create response' => [true], 'failed readback after acknowledgement' => [false]];
     }
 
     public function test_canonical_accepted_and_settled_observations_have_one_financial_identity_and_reject_stale_reads(): void
@@ -384,6 +395,9 @@ class PaymentsRefundTest extends TestCase
         self::assertSame(['RECEIVED', 'ACCEPTED', 'SETTLED'], $observations->pluck('payload.status')->all());
         self::assertSame(['refund/dashboard-partial'], $observations->pluck('payload.financial_identity')->unique()->values()->all());
         self::assertSame(['provider_created'], $observations->pluck('payload.origin')->unique()->values()->all());
+        foreach ($observations as $observation) {
+            self::assertArrayNotHasKey('operation_id', $observation->payload);
+        }
         self::assertSame(1, Refund::count());
         self::assertSame(0, $this->writes());
     }

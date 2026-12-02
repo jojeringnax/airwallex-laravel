@@ -17,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Refund;
+use Jojeringnax\AirwallexLaravel\Payments\Operations;
 
 /** Explicit provider-qualified entry point; the application authorizes the model first. */
 final readonly class Payments
@@ -147,6 +148,19 @@ final readonly class Payments
     public function refundableAmount(Intent $intent): string
     {
         return app(Payments\Refunds::class)->refundableAmount($this->requiredCustomer(), $intent);
+    }
+
+    public function refundOperationId(string $actionKey): ?string
+    {
+        Operations::validateKey($actionKey);
+        $customer = $this->customer();
+        if ($customer === null) {
+            return null;
+        }
+
+        return Operation::query()->where([
+            ...app(Context::class)->attributes(), 'customer_id' => $customer->id, 'kind' => 'refund.create', 'action_key' => $actionKey,
+        ])->first()?->id;
     }
 
     public function reconcileRefund(Refund $refund): Refund

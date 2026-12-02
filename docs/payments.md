@@ -82,6 +82,19 @@ $historical = $payments->paymentAttempt($ownedIntent, $knownAttemptId);
 
 The readonly result exposes `id`, `paymentIntentId`, provider `status`, general `failureCode`, specific `declineCode`, `issuerCode` and `reason` when available. It also exposes optional `cardBrand`, `consentId`, `methodId` and exact `capturedAmount` in the original Intent currency. Failure descriptions are provider text for an authorized operator. Display an application-selected message to the shopper. Make retry decisions using the original Intent state, command state and error codes.
 
+`merchantAdviceCode` exposes the optional advice returned on the canonical Attempt. `retryAdvice()` classifies only failed Attempts. The Mastercard rules require both the documented advice and issuer response, preserving leading zeros. [Airwallex merchant advice codes](https://www.airwallex.com/docs/payments/troubleshooting/response-codes/merchant-advice-code) · [Airwallex payment errors](https://www.airwallex.com/docs/payments/troubleshooting/error-response-codes)
+
+| Canonical decline evidence | `retryAdvice()` |
+| --- | --- |
+| Mastercard advice `01` with issuer `00`, `05`, `14`, `51`, `54`, `79` or `82` | `do_not_retry` with the original credentials. The issuer advises updated account information. |
+| Mastercard advice `02` with issuer `51`, `79`, `82` or `83` | `retry_later`. The provider's table advises waiting 72 hours. |
+| Mastercard advice `03` with issuer `05`, `14`, `51`, `54`, `79`, `82` or `83`, or advice `21` with issuer `05` | `do_not_retry` |
+| Airwallex `authentication_declined` when no Mastercard advice takes precedence | `authentication_required` |
+| Airwallex `risk_declined` or `card_brand_not_supported` when no Mastercard advice takes precedence | `do_not_retry` with the original credentials. |
+| Other and undocumented combinations | `unknown` |
+
+Advice informs a separately authorized application decision. The package issues no retry and preserves the existing `outcome()` classification.
+
 | Attempt evidence | `outcome()` |
 | --- | --- |
 | `RECEIVED` or `PENDING_AUTHORIZATION` | `pending` |
@@ -107,6 +120,17 @@ return response()->json($challenge->expose())->header('Cache-Control', 'no-store
 The package verifies the original merchant confirm request, an eligible Consent and Method, and the current attempt's link to that same saved card. It exposes the provider's HTTPS `redirect_iframe` GET action and the original Intent and Attempt IDs. Use the action URL as the iframe source for that shopper session. Keep it out of logs, analytics, browser history where possible, and persisted application state. The URL is available only through `expose()`. Projection snapshots and consumer events omit challenge action data, and ordinary serialization and debug output exclude it. Raw signed receipt bytes retain separate encrypted replay controls. Configure the return endpoint to avoid query logging. If using `postMessage` to trigger a refresh, check the sender origin and iframe window.
 
 On return, authorize the original local payment and call `continueIntent($ownedIntent)`. Treat every browser value as untrusted. The package reads the existing Intent, and the application can read its canonical attempt again. Overlapping or duplicate returns trigger reads of the same Intent. Retry a transient read failure without restarting the browser challenge or confirming another charge. Use `recoverIntent($originalOperationId)` for a retained ambiguous or acknowledged operation. A terminal decline with no outstanding challenge requires a separate, explicit business decision. [Provider contract and evidence](provider-contracts.md#payment-attempts-and-saved-card-authentication)
+
+### Shopper-present saved cards
+
+Use the owned Method ID on a saved instrument for a shopper-present checkout. This applies to a Method linked to either a customer- or merchant-triggered Consent. The current shopper action and the terms of a later merchant charge are separate. If the integration requires the shopper's CVC, use the Airwallex.js CVC Element with the original Intent bootstrap, the Method ID and `triggered_by: 'customer'`. The package does not accept or journal CVC. After the browser action, use `continueIntent()` and `paymentAttempt()` on the same authorized Intent. [Airwallex Card Element](https://www.airwallex.com/docs/js/payments/card/)
+
+For account and method configurations that support the server-issued confirmation without CVC, use `confirmIntentWithMethod($ownedIntent, $persistedConfirmKey, $ownedMethodId, ['return_url' => $registeredReturnUrl])`. If it returns `REQUIRES_CUSTOMER_ACTION`, expose `intentBootstrap($ownedIntent)->expose()['next_action']` only to the authorized browser with `Cache-Control: no-store`. Use the applicable Airwallex redirect or iframe flow, then read the same Intent after return. Treat the action and all browser credentials as transient. Customer-present server confirmation with a Consent ID alone and the live challenge round trip still require provider qualification. [Registered-user Native API checkout](https://www.airwallex.com/docs/payments/integration-options/web-checkout/native-api/registered-user-checkout)
+
+### Apple Pay and Google Pay
+
+Create and authorize the original PaymentIntent, then pass its `intentBootstrap()->expose()` ID and transient client secret to the application's Airwallex.js wallet checkout. Enable each wallet on the chosen merchant account, register the embedded checkout domain in Payments settings, and test with a supported browser, device, region and wallet configuration. Use the provider's corresponding test setup. The API contract is the same original Intent and canonical read on browser return, followed by refund through the owned capture when needed. The package samples have no recorded wallet checkout for a package-created Intent. Each host qualifies the wallet UI and provider delivery on its own merchant configuration. [Apple Pay web checkout](https://www.airwallex.com/docs/payments/payment-methods/global/apple-pay/web-checkout) · [Google Pay web checkout](https://www.airwallex.com/docs/payments/payment-methods/global/google-paytm/web-checkout)
+
 ## Settlement and payout reconciliation
 
 Use [merchant reconciliation reads](reconciliation.md) to retrieve batch totals, their itemized fees and transactions, wallet activity and external bank payouts under the configured Payments account. The application owns ledger postings and allocation.

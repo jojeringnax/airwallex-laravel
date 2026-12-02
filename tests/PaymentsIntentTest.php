@@ -864,7 +864,7 @@ class PaymentsIntentTest extends TestCase
     }
 
     #[DataProvider('attemptOutcomes')]
-    public function test_canonical_latest_and_explicit_attempt_distinguish_prior_failure_from_no_attempt(array $details, string $outcome): void
+    public function test_canonical_latest_and_explicit_attempt_distinguish_prior_failure_from_no_attempt(array $details, string $outcome, string $advice = 'unknown'): void
     {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
         self::assertNull($this->payments->paymentAttempt($intent));
@@ -877,6 +877,8 @@ class PaymentsIntentTest extends TestCase
         self::assertSame('intent-owned', $attempt->paymentIntentId);
         self::assertSame($details['status'], $attempt->status);
         self::assertSame($outcome, $attempt->outcome());
+        self::assertSame($details['merchant_advice_code'] ?? null, $attempt->merchantAdviceCode);
+        self::assertSame($advice, $attempt->retryAdvice());
         self::assertSame($details['failure_details']['code'] ?? null, $attempt->declineCode);
         self::assertSame($details['failure_details']['message'] ?? null, $attempt->reason);
         self::assertEquals($attempt, $this->payments->paymentAttempt($intent, 'attempt-one'));
@@ -890,10 +892,24 @@ class PaymentsIntentTest extends TestCase
     {
         return [
             'temporary decline' => [['status' => 'FAILED', 'failure_code' => 'provider_unavailable', 'failure_details' => ['code' => 'provider_unavailable', 'message' => 'Issuer unavailable']], 'temporary_decline'],
-            'unusable card' => [['status' => 'FAILED', 'failure_code' => 'authorization_failed', 'provider_original_response_code' => '54'], 'unusable_card'],
+            'unusable card with Mastercard advice' => [['status' => 'FAILED', 'failure_code' => 'authorization_failed', 'provider_original_response_code' => '54',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '01'], 'unusable_card', 'do_not_retry'],
             'unresolved' => [['status' => 'PENDING_AUTHORIZATION'], 'pending'],
             'new decline' => [['status' => 'FAILED', 'failure_details' => ['code' => 'new_issuer_code', 'message' => 'Unfamiliar failure']], 'failed'],
             'new state' => [['status' => 'NEW_STATE'], 'unrecognized'],
+            'issuer temporarily unable' => [['status' => 'FAILED', 'provider_original_response_code' => '51',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '02'], 'temporary_decline', 'retry_later'],
+            'issuer says do not try again' => [['status' => 'FAILED', 'provider_original_response_code' => '83',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '03'], 'failed', 'do_not_retry'],
+            'issuer advises corrected transaction information' => [['status' => 'FAILED', 'provider_original_response_code' => '39',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '04'], 'failed'],
+            'agreement cancelled' => [['status' => 'FAILED', 'provider_original_response_code' => '05',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '21'], 'failed', 'do_not_retry'],
+            'undocumented issuer advice' => [['status' => 'FAILED', 'provider_original_response_code' => '05',
+                'payment_method' => ['card' => ['brand' => 'mastercard']], 'merchant_advice_code' => '99'], 'failed'],
+            'authentication declined' => [['status' => 'FAILED', 'failure_details' => ['code' => 'authentication_declined']], 'failed', 'authentication_required'],
+            'risk declined' => [['status' => 'FAILED', 'failure_details' => ['code' => 'risk_declined']], 'failed', 'do_not_retry'],
+            'unsupported brand' => [['status' => 'FAILED', 'failure_details' => ['code' => 'card_brand_not_supported']], 'unusable_card', 'do_not_retry'],
         ];
     }
 

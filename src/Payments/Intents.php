@@ -204,6 +204,7 @@ class Intents
             $optional($remote['provider_original_response_code'] ?? null), $optional($card['brand'] ?? null),
             $optional($remote['payment_consent_id'] ?? null), $optional($method['id'] ?? null),
             isset($remote['captured_amount']) ? Amount::canonical($remote['captured_amount'], $intent->currency) : null,
+            $optional($remote['merchant_advice_code'] ?? null),
         );
     }
 
@@ -533,14 +534,30 @@ class Intents
                 throw new ConcurrentObservationException('Intent changed during canonical observation.');
             }
             $previous = $current->snapshot['updated_at'] ?? null;
-            if (is_string($previous) && Timestamp::compare($remote['updated_at'], $previous) < 0) {
+            $versionOrder = is_string($previous) ? Timestamp::compare($remote['updated_at'], $previous) : 1;
+            if ($versionOrder < 0) {
                 throw new StaleObservationException('Payments intent observation is older than retained evidence.');
             }
             $previousAttemptId = $this->latestAttemptId($current->snapshot);
-            if (is_string($previous) && Timestamp::compare($remote['updated_at'], $previous) === 0
+            if ($versionOrder === 0
                 && ($current->status !== $remote['status'] || $current->captured_amount !== $captured
                     || ($previousAttemptId !== null && $attemptId !== null && $previousAttemptId !== $attemptId))) {
                 throw new EvidenceException('Equal-version Payments observations contain contradictory financial evidence.');
+            }
+            $attemptStatus = Proof::identifier($remote['latest_payment_attempt']['status'] ?? null);
+            $attemptUpdatedAt = $remote['latest_payment_attempt']['updated_at'] ?? null;
+            if ($previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)) {
+                $previousStatus = Proof::identifier($current->snapshot['latest_payment_attempt']['status'] ?? null);
+                $previousUpdate = $current->snapshot['latest_payment_attempt']['updated_at'] ?? null;
+                $attemptOrder = is_string($attemptUpdatedAt) && is_string($previousUpdate)
+                    ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
+                if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0) {
+                    throw new EvidenceException('Payments attempt status contradicts the retained version.');
+                }
+                if ($previousStatus !== null && ($attemptStatus === null || $attemptOrder < 0)) {
+                    $attemptStatus = $previousStatus;
+                    $attemptUpdatedAt = $previousUpdate;
+                }
             }
             $changed = Intent::query()->whereKey($current->id)->where('revision', $current->revision)->update([
                 'revision' => $current->revision + 1,
@@ -550,13 +567,24 @@ class Intents
             }
             $snapshot = SubscriptionSynchronizer::sanitize($remote);
             unset($snapshot['next_action'], $snapshot['authentication_data']);
-            if (is_array($snapshot['latest_payment_attempt'] ?? null)) {
+            $observedAttemptId = $attemptId ?? $previousAttemptId;
+            if ($observedAttemptId !== null) {
+                $snapshot['latest_payment_attempt'] ??= ['id' => $observedAttemptId];
                 unset($snapshot['latest_payment_attempt']['next_action'], $snapshot['latest_payment_attempt']['authentication_data']);
-            } elseif ($previousAttemptId !== null) {
-                $snapshot['latest_payment_attempt'] = ['id' => $previousAttemptId];
+                if ($attemptStatus !== null) {
+                    $snapshot['latest_payment_attempt']['status'] = $attemptStatus;
+                }
+                if (is_string($attemptUpdatedAt)) {
+                    $snapshot['latest_payment_attempt']['updated_at'] = $attemptUpdatedAt;
+                } else {
+                    unset($snapshot['latest_payment_attempt']['updated_at']);
+                }
             }
             $current->forceFill(['remote_id' => $id, 'status' => $remote['status'], 'captured_amount' => $captured, 'snapshot' => $snapshot])->save();
-            $this->observations->record($current, ['remote_id' => $id, 'status' => $current->status, 'amount' => $current->amount, 'currency' => $current->currency, 'captured_amount' => $captured, 'financial_identity' => 'payment_intent/'.$id]);
+            $financial = ['remote_id' => $id, 'status' => $current->status, 'amount' => $current->amount, 'currency' => $current->currency,
+                'captured_amount' => $captured, 'financial_identity' => 'payment_intent/'.$id];
+            $this->observations->record($current, $financial + ($observedAttemptId !== null && $attemptStatus !== null
+                ? ['payment_attempt_id' => $observedAttemptId, 'payment_attempt_status' => $attemptStatus] : []));
             if ($recoveredCreation !== null) {
                 $recoveredCreation->forceFill(['remote_id' => $id])->save();
                 $this->operations->succeed($recoveredCreation);
