@@ -117,31 +117,51 @@ class Customers
     {
         app(CreationRetries::class)->assertCurrent($operation, $knownId);
         $this->context->assertModel($operation);
-        if (! in_array($operation->kind, ['customer.create', 'customer.update'], true) || $operation->status === 'failed') {
+        if (! in_array($operation->kind, ['customer.create', 'customer.update'], true)
+            || ! in_array($operation->status, ['in_flight', 'ambiguous', 'succeeded'], true)) {
             throw new ConflictException('This operation has no recoverable Payments customer action.');
         }
         $customer = Customer::query()->findOrFail($operation->customer_id);
         $id = $operation->remote_id ?? $operation->target_id ?? $knownId;
-        if ($id === null) {
-            // No request-id lookup/replay/absence guarantee is assumed. Operator-known IDs
-            // must pass the same canonical request and intent checks as known responses.
-            throw new AmbiguousOperationException($operation->id);
-        }
         if ($knownId !== null && $knownId !== $id) {
             throw new OwnershipException('Recovery identity contradicts the recorded Payments action.');
         }
         try {
+            $id ??= $this->discoverCreation($customer, $operation);
             $result = $this->confirm($customer, $operation, $id);
-            if ($operation->remote_id === null) {
-                $operation->remote_id = $id;
-                $operation->save();
+            if ($operation->kind !== 'customer.create') {
+                if ($operation->remote_id === null) {
+                    $operation->forceFill(['remote_id' => $id])->save();
+                }
+                $this->operations->succeed($operation);
             }
-            $this->operations->succeed($operation);
 
             return $result;
         } catch (Throwable $exception) {
             throw new AmbiguousOperationException($operation->id, $exception);
         }
+    }
+
+    private function discoverCreation(Customer $customer, Operation $operation): string
+    {
+        $merchantId = $operation->intent['merchant_customer_id'] ?? null;
+        if ($operation->kind !== 'customer.create' || ! is_string($merchantId) || $merchantId === '' || $merchantId !== $customer->merchant_customer_id) {
+            throw new EvidenceException('Payments recovery has no consistent original merchant customer identifier.');
+        }
+
+        $resource = app(Client::class)->sdk->payments()->customers();
+
+        return Proof::singleCreationCandidate(
+            fn (int $page) => SdkResponseShape::normalize($resource->list(['merchant_customer_id' => $merchantId, 'page_num' => $page, 'page_size' => 2])),
+            function (array $item) use ($merchantId, $operation): void {
+                Proof::identity($item, $item['id'], $this->context);
+                foreach (['merchant_customer_id' => $merchantId, 'request_id' => $operation->request_id] as $field => $expected) {
+                    if (array_key_exists($field, $item) && $item[$field] !== $expected) {
+                        throw new EvidenceException('Payments customer list candidate contradicts the original creation.');
+                    }
+                }
+            },
+        );
     }
 
     public function current(Customer $customer): Customer
@@ -174,12 +194,12 @@ class Customers
             throw new EvidenceException('Payments customer action is not canonically correlated.');
         }
 
-        return $this->attach($customer, $remote, $id);
+        return $this->attach($customer, $remote, $id, creation: $operation->kind === 'customer.create' ? $operation : null);
     }
 
-    private function attach(Customer $customer, array $remote, string $id, bool $explicit = false): Customer
+    private function attach(Customer $customer, array $remote, string $id, bool $explicit = false, ?Operation $creation = null): Customer
     {
-        return DB::transaction(function () use ($customer, $remote, $id, $explicit): Customer {
+        return DB::transaction(function () use ($customer, $remote, $id, $explicit, $creation): Customer {
             app(CommitGuard::class)->assertMayCommit();
             $this->context->assertModel($customer);
             $query = Customer::query()->whereKey($customer->id);
@@ -197,8 +217,16 @@ class Customers
             if ($customer->remote_id !== null && $customer->remote_id !== $id) {
                 throw new OwnershipException('Payments customer mapping cannot be reassigned.');
             }
+            if ($creation !== null && (! in_array($creation->status, ['in_flight', 'ambiguous', 'succeeded'], true)
+                || ($creation->remote_id !== null && $creation->remote_id !== $id))) {
+                throw new ConflictException('Payments customer creation changed during canonical recovery.', $creation->id);
+            }
             // The local correlation identity is established exactly once on explicit link.
             $customer->forceFill(['merchant_customer_id' => $merchantId, 'remote_id' => $id, 'snapshot' => SubscriptionSynchronizer::sanitize($remote), 'synced_at' => now()])->save();
+            if ($creation !== null) {
+                $creation->forceFill(['remote_id' => $id])->save();
+                $this->operations->succeed($creation);
+            }
 
             return $customer;
         });

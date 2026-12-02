@@ -13,6 +13,7 @@ use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
+use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
 use Jojeringnax\AirwallexLaravel\Services\CommitGuard;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
@@ -98,8 +99,8 @@ class Operations
                 throw new EvidenceException('Payments response has no resource identity.');
             }
             // Persist identity before any further HTTP or interpretation of the result.
-            if ($operation->kind === 'intent.create') {
-                // Recovery may have committed the original Intent while the acknowledgement was in flight.
+            if (in_array($operation->kind, ['intent.create', 'customer.create'], true)) {
+                // Recovery may have committed the original resource while the acknowledgement was in flight.
                 Operation::query()->whereKey($operation->id)->whereNull('remote_id')->update(['remote_id' => $remote['id']]);
                 if ($operation->refresh()->remote_id !== $remote['id']) {
                     throw new EvidenceException('Payments creation response contradicts the retained resource identity.');
@@ -156,6 +157,14 @@ class Operations
     public function rejectPrepared(Operation $operation): void
     {
         $this->context->assertModel($operation);
-        Operation::query()->whereKey($operation->id)->where('status', 'prepared')->update(['status' => 'failed', 'lock_key' => null, 'error_code' => 'precondition_failed']);
+        DB::transaction(function () use ($operation): void {
+            app(CommitGuard::class)->assertMayCommit();
+            $rejected = Operation::query()->whereKey($operation->id)->where('status', 'prepared')->update([
+                'status' => 'failed', 'lock_key' => null, 'error_code' => 'precondition_failed',
+            ]);
+            if ($rejected === 1 && $operation->kind === 'intent.create') {
+                Intent::query()->where('operation_id', $operation->id)->whereNull('remote_id')->update(['order_reservation' => null]);
+            }
+        });
     }
 }

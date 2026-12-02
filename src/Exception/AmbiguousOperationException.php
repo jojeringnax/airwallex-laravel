@@ -14,7 +14,10 @@ class AmbiguousOperationException extends BillingException
     {
         $this->causeCategory = match (true) {
             $previous instanceof OwnershipException => 'ownership',
+            $previous instanceof CreationCandidateNotFoundException => 'not_found',
+            $previous instanceof StaleObservationException => 'stale_observation',
             $previous instanceof EvidenceException => 'evidence',
+            $previous instanceof ConcurrentObservationException => 'concurrent_observation',
             $previous instanceof ConflictException => 'conflict',
             $previous instanceof SdkException => 'sdk',
             default => 'unconfirmed',

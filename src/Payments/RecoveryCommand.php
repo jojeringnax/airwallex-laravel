@@ -12,7 +12,7 @@ use Throwable;
 
 class RecoveryCommand extends BillingCommand
 {
-    protected $signature = 'airwallex:payments-recover {--family=all : all, intent, refund, instrument, method, operation, receipt, event, dispute, deposit or prune} {--limit=100 : Rows per family} {--after=} {--id=} {--remote-id=} {--replay : Explicit replay of one retained receipt} {--sweep : Persist fair per-family progress using the recovery foundation} {--seconds=30 : Sweep scheduling seconds per family}';
+    protected $signature = 'airwallex:payments-recover {--family=all : all, intent, refund, instrument, method, operation, prepared, receipt, event, dispute, deposit or prune} {--limit=100 : Rows per family} {--after=} {--id=} {--remote-id=} {--replay : Explicit replay of one retained receipt} {--sweep : Persist fair per-family progress using the recovery foundation} {--seconds=30 : Sweep scheduling seconds per family} {--include-terminal : Include completed intents, refunds and disabled Consents}';
 
     protected $description = 'Recover canonical account-owned Payments state without replaying financial writes';
 
@@ -40,6 +40,7 @@ class RecoveryCommand extends BillingCommand
                 return self::SUCCESS;
             }
             $failed = false;
+            $includeTerminal = (bool) $this->option('include-terminal');
             if ($this->option('sweep')) {
                 $seconds = $this->option('seconds');
                 if (! is_string($seconds) || ! preg_match('/^[1-9][0-9]{0,3}$/D', $seconds) || (int) $seconds > 3600) {
@@ -49,7 +50,7 @@ class RecoveryCommand extends BillingCommand
                 if (! class_exists($managerClass)) {
                     throw new ConfigurationException('Durable Payments sweeps require the fair recovery foundation.');
                 }
-                foreach ($recovery->sweepFamilies($name) as $family) {
+                foreach ($recovery->sweepFamilies($name, $includeTerminal) as $family) {
                     try {
                         $result = app($managerClass)->run($family, $limit, (int) $seconds, fn (array $row) => $this->reportRow($row));
                         $this->reportRow($result);
@@ -61,7 +62,7 @@ class RecoveryCommand extends BillingCommand
                 }
             } else {
                 foreach ($recovery->names($name) as $family) {
-                    $query = $recovery->query($family, $id !== null);
+                    $query = $recovery->query($family, $id !== null, $includeTerminal);
                     $query->orderBy('id')->limit($limit);
                     if ($after !== null) {
                         $query->where('id', '>', $after);

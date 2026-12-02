@@ -181,7 +181,8 @@ class PaymentsContextTest extends TestCase
                 self::assertSame($original->request_id, Operation::first()->request_id);
             }
         }
-        self::assertCount(2, $http->requests);
+        self::assertCount(3, $http->requests);
+        self::assertSame('GET', $http->requests[2]->getMethod());
         self::assertSame(1, Operation::count());
         self::assertSame('ambiguous', $original->fresh()->status);
         self::assertNotNull($original->fresh()->lock_key);
@@ -220,7 +221,7 @@ class PaymentsContextTest extends TestCase
         app(Context::class)->assertModel($customer);
     }
 
-    public function test_operator_known_creation_recovery_requires_original_request_and_owned_intent(): void
+    public function test_customer_creation_recovery_uses_merchant_id_and_proves_the_original_request(): void
     {
         $payments = Payments::for(PaymentsOwner::create(['id' => 'owner-one']));
         $this->transport(fn () => throw new RuntimeException('synthetic timeout'));
@@ -229,11 +230,37 @@ class PaymentsContextTest extends TestCase
         } catch (AmbiguousOperationException) {
         }
         $operation = Operation::first();
-        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'recovered', ...$operation->intent, 'request_id' => $operation->request_id]));
-        $result = $payments->recoverCustomer($operation->id, 'recovered');
+        $canonical = ['id' => 'recovered', ...$operation->intent, 'request_id' => $operation->request_id];
+        $listed = [];
+        $http = $this->transport(function (RequestInterface $request) use (&$listed, $canonical, $operation) {
+            if ($request->getUri()->getPath() === '/api/v1/pa/customers') {
+                parse_str($request->getUri()->getQuery(), $query);
+                self::assertSame(['merchant_customer_id' => $operation->intent['merchant_customer_id'], 'page_num' => '0', 'page_size' => '2'], $query);
+
+                return FakeHttpClient::json(['items' => $listed, 'has_more' => false]);
+            }
+            self::assertSame('/api/v1/pa/customers/recovered', $request->getUri()->getPath());
+
+            return FakeHttpClient::json($canonical);
+        });
+        foreach (['not_found' => [], 'evidence' => [[...$canonical, 'request_id' => 'different-request']]] as $category => $items) {
+            $listed = $items;
+            try {
+                $payments->recoverCustomer($operation->id);
+                self::fail('Unproven discovery attached a Payments customer.');
+            } catch (AmbiguousOperationException $error) {
+                self::assertSame($category, $error->causeCategory);
+            }
+            self::assertSame('ambiguous', $operation->fresh()->status);
+            self::assertNotNull($operation->fresh()->lock_key);
+        }
+        $listed = [$canonical];
+        $result = $payments->recoverCustomer($operation->id);
         self::assertSame('recovered', $result->remote_id);
         self::assertSame('succeeded', $operation->fresh()->status);
+        self::assertNull($operation->fresh()->lock_key);
         self::assertSame('GET', $http->requests[array_key_last($http->requests)]->getMethod());
+        self::assertSame($result->id, $payments->recoverCustomer($operation->id, 'recovered')->id);
         $payments->offboard();
         $this->expectException(ConflictException::class);
         $payments->syncCustomer('offboarded-write', ['first_name' => 'Name']);

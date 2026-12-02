@@ -472,7 +472,7 @@ class PaymentsIntentTest extends TestCase
     }
 
     #[DataProvider('unprovenIntentDiscoveries')]
-    public function test_unknown_creation_keeps_its_hold_without_unique_canonical_proof(array $pages, array $canonicalChanges, int $readCount): void
+    public function test_unknown_creation_keeps_its_hold_without_unique_canonical_proof(array $pages, array $canonicalChanges, int $readCount, string $category = 'evidence'): void
     {
         $operation = $this->loseCreationResponse();
         $this->intentListPages = $pages;
@@ -483,6 +483,7 @@ class PaymentsIntentTest extends TestCase
             self::fail('Unproven discovery attached a Payments intent.');
         } catch (AmbiguousOperationException $exception) {
             self::assertSame($operation->id, $exception->operationId);
+            self::assertSame($category, $exception->causeCategory);
         }
 
         self::assertSame('ambiguous', $operation->refresh()->status);
@@ -503,7 +504,7 @@ class PaymentsIntentTest extends TestCase
         $single = [['items' => [$only], 'has_more' => false]];
 
         return [
-            'no candidate' => [[['items' => [], 'has_more' => false]], [], 1],
+            'no candidate' => [[['items' => [], 'has_more' => false]], [], 1, 'not_found'],
             'two on one page' => [[['items' => [$only, $another], 'has_more' => false]], [], 1],
             'two across pages' => [[['items' => [$only], 'has_more' => true], ['items' => [$another], 'has_more' => false]], [], 2],
             'repeated identity across pages' => [[['items' => [$only], 'has_more' => true], ['items' => [$only], 'has_more' => false]], [], 2],
@@ -511,14 +512,14 @@ class PaymentsIntentTest extends TestCase
             'empty continuation' => [[['items' => [], 'has_more' => true]], [], 1],
             'empty terminal continuation' => [[['items' => [$only], 'has_more' => true], ['items' => [], 'has_more' => false]], [], 2],
             'contradictory list order' => [[['items' => [[...$only, 'merchant_order_id' => 'other']], 'has_more' => false]], [], 1],
-            'contradictory list account' => [[['items' => [[...$only, 'connected_account_id' => 'other']], 'has_more' => false]], [], 1],
-            'canonical intent ID' => [$single, ['id' => 'another-intent'], 2],
+            'contradictory list account' => [[['items' => [[...$only, 'connected_account_id' => 'other']], 'has_more' => false]], [], 1, 'ownership'],
+            'canonical intent ID' => [$single, ['id' => 'another-intent'], 2, 'ownership'],
             'canonical request' => [$single, ['request_id' => 'other'], 2],
-            'canonical customer' => [$single, ['customer_id' => 'other'], 2],
-            'canonical order' => [$single, ['merchant_order_id' => 'other'], 2],
-            'canonical amount' => [$single, ['amount' => '10.01'], 2],
-            'canonical currency' => [$single, ['currency' => 'EUR'], 2],
-            'canonical account' => [$single, ['account_id' => 'other'], 2],
+            'canonical customer' => [$single, ['customer_id' => 'other'], 2, 'ownership'],
+            'canonical order' => [$single, ['merchant_order_id' => 'other'], 2, 'ownership'],
+            'canonical amount' => [$single, ['amount' => '10.01'], 2, 'ownership'],
+            'canonical currency' => [$single, ['currency' => 'EUR'], 2, 'ownership'],
+            'canonical account' => [$single, ['account_id' => 'other'], 2, 'ownership'],
         ];
     }
 

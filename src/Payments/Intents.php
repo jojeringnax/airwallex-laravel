@@ -7,9 +7,11 @@ namespace Jojeringnax\AirwallexLaravel\Payments;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
+use Jojeringnax\AirwallexLaravel\Exception\StaleObservationException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
@@ -41,6 +43,12 @@ class Intents
         try {
             [$operation, $intent] = DB::transaction(function () use ($customer, $key, $body, $merchantOrderId, $amount, $currency): array {
                 $operation = $this->operations->prepare($customer, $key, 'intent.create', $body);
+                if ($operation->status === 'failed') {
+                    throw new ConflictException('This Payments intent creation was rejected before association.', $operation->id);
+                }
+                if ($operation->status === 'superseded') {
+                    app(CreationRetries::class)->assertCurrent($operation);
+                }
                 $intent = Intent::query()->firstOrCreate([...$this->context->attributes(), 'order_reservation' => $merchantOrderId], [
                     'merchant_order_id' => $merchantOrderId, 'customer_id' => $customer->id, 'operation_id' => $operation->id, 'amount' => $amount, 'currency' => $currency,
                 ]);
@@ -295,22 +303,11 @@ class Intents
         }
 
         $resource = app(Client::class)->sdk->payments()->paymentIntents();
-        $candidate = null;
-        $pageNumber = 0;
-        // A nonempty continuation after the first candidate can only disprove uniqueness.
-        do {
-            $page = SdkResponseShape::normalize($resource->list(['merchant_order_id' => $order, 'page_num' => $pageNumber++, 'page_size' => 2]));
-            $items = Proof::pageItems($page);
-            $hasMore = $page['has_more'] ?? null;
-            if (! is_bool($hasMore) || ($items === [] && ($hasMore || $pageNumber > 1))) {
-                throw new EvidenceException('Payments intent discovery pagination is incomplete.');
-            }
-            foreach ($items as $item) {
-                if ($candidate !== null) {
-                    throw new EvidenceException('Payments intent discovery did not identify a unique candidate.');
-                }
-                $candidate = $item['id'];
-                Proof::identity($item, $candidate, $this->context);
+
+        return Proof::singleCreationCandidate(
+            fn (int $page) => SdkResponseShape::normalize($resource->list(['merchant_order_id' => $order, 'page_num' => $page, 'page_size' => 2])),
+            function (array $item) use ($order, $operation, $customer, $intent): void {
+                Proof::identity($item, $item['id'], $this->context);
                 foreach (['merchant_order_id' => $order, 'request_id' => $operation->request_id, 'customer_id' => $customer->remote_id, 'currency' => $intent->currency] as $field => $expected) {
                     if (array_key_exists($field, $item) && $item[$field] !== $expected) {
                         throw new EvidenceException('Payments intent list candidate contradicts the original creation.');
@@ -319,10 +316,8 @@ class Intents
                 if (array_key_exists('amount', $item) && Amount::units($item['amount'], $intent->currency) !== Amount::units($intent->amount, $intent->currency)) {
                     throw new EvidenceException('Payments intent list candidate contradicts the original amount.');
                 }
-            }
-        } while ($hasMore);
-
-        return $candidate ?? throw new EvidenceException('Payments intent discovery returned no candidate.');
+            },
+        );
     }
 
     private function action(Customer $customer, Intent $intent, string $key, string $action, array $body, ?string $consentId = null, ?string $methodId = null): Intent
@@ -531,12 +526,15 @@ class Intents
                 throw new ConflictException('Payments creation changed during canonical recovery.');
             }
             $current = $this->owned($customer, $intent);
-            if ($current->revision !== $intent->revision || ($current->remote_id !== null && $current->remote_id !== $id)) {
-                throw new ConflictException('Intent changed during canonical observation.');
+            if ($current->remote_id !== null && $current->remote_id !== $id) {
+                throw new ConflictException('Intent identity changed during canonical observation.');
+            }
+            if ($current->revision !== $intent->revision) {
+                throw new ConcurrentObservationException('Intent changed during canonical observation.');
             }
             $previous = $current->snapshot['updated_at'] ?? null;
             if (is_string($previous) && Timestamp::compare($remote['updated_at'], $previous) < 0) {
-                throw new EvidenceException('Payments intent observation is older than retained evidence.');
+                throw new StaleObservationException('Payments intent observation is older than retained evidence.');
             }
             $previousAttemptId = $this->latestAttemptId($current->snapshot);
             if (is_string($previous) && Timestamp::compare($remote['updated_at'], $previous) === 0
@@ -548,7 +546,7 @@ class Intents
                 'revision' => $current->revision + 1,
             ]);
             if ($changed !== 1) {
-                throw new ConflictException('Concurrent intent observation must be refreshed.');
+                throw new ConcurrentObservationException('Concurrent intent observation must be refreshed.');
             }
             $snapshot = SubscriptionSynchronizer::sanitize($remote);
             unset($snapshot['next_action'], $snapshot['authentication_data']);

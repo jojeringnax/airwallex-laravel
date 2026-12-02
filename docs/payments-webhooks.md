@@ -20,6 +20,8 @@ Local offboarding blocks new commands, defaults and charge eligibility, while kn
 
 `airwallex_payment_receipts` retains immutable context/event ID/digest/classification and the verified body encrypted at rest. Identical duplicates reuse one row; conflicting bodies quarantine that event ID and invalidate its active lease. Processing leases fence projection commits and compose with sweep guards. A worker interruption leaves pending/failed/expired work recoverable. Body retention defaults to seven days for terminal processed/ignored/quarantined rows; pending/failed work remains retained. Pruning preserves duplicate identity/digest; purged or conflicting bodies cannot be replayed. Restrict body/database/backups and preserve encryption keys according to application retention policy.
 
+When a receipt read loses a local revision race or returns a version older than the retained observation, the worker refreshes canonical state under the same processing lease. After three such reads it returns the receipt to `pending` with `observation_conflict` so recurring recovery can retry it. All projection and receipt commits remain fenced by the lease.
+
 Canonical projections and `airwallex_payment_observations` commit together. After commit, `DispatchObservation` queues a delivery carrying only local ID/environment/account. `Events\PaymentObserved` exposes readonly `id`, `environment`, `accountId`, `resourceType`, `resourceId` and safe `payload`. Payloads contain strings/null for remote/status/amount/currency/captured amount, parent payment, method status/ID and stable `financial_identity` where applicable. Receipt outcomes also use this event; filter the resource type before accounting. No profile, raw body, secret or private URL is delivered.
 
 Listeners deduplicate delivery IDs and separately reconcile financial identity/cumulative captured values. Identical canonical observations retain their delivery row; a crash after listener execution but before acknowledgement can redeliver that same ID. Accepted and settled observations of one Refund share `refund/REMOTE_ID`; they are not two refund credits. Partial captures can increase one Intent's cumulative total, so account for new confirmed amounts without duplicating earlier amounts. PENDING/review/action-required/failed/cancelled or unknown statuses never become payment completion by event naming. Laravel queued listeners have separate retries/failed-jobs: an acknowledged outbox means successful enqueueing, not that a queued listener finished. No event is a financial command.
@@ -28,11 +30,12 @@ Manual bounded reads/recovery use `airwallex:payments-recover`:
 
 | Options | Behavior |
 | --- | --- |
-| `--family=intent\|refund\|instrument\|method\|operation\|receipt\|event\|dispute\|deposit` | One account-scoped family; `all` is default. `--limit=100` (1–1,000) applies per family. |
+| `--family=intent\|refund\|instrument\|method\|operation\|prepared\|receipt\|event\|dispute\|deposit` | One account-scoped family. `all` is default. `--limit=100` (1–1,000) applies per family. |
 | `--after=LOCAL_ID` / `--id=LOCAL_ID` | Manual cursor or one row; requires one family. Output contains safe local IDs/classifications. |
 | `--family=operation --id=ID --remote-id=PROVIDER_ID` | Operator-known locator for original attempted creation; canonical proof remains mandatory. |
 | `--family=receipt --id=ID --replay` | Explicitly replay one retained eligible body. |
 | `--family=prune --limit=100` | Bounded terminal body retention. |
+| `--include-terminal` | Include completed Intents, settled or failed Refunds, and disabled Consents in batch recovery. A targeted `--id` can read those resources directly. |
 | `--sweep --seconds=30 --limit=100` | Durable fair progress, requiring the independent [fair recovery foundation](https://github.com/jojeringnax/airwallex-laravel/pull/67). Same per-family budgets/high-water/failure/fencing contract as [Billing sweeps](operations.md#bounded-commands). |
 
 The `payments_*` families join the shared sweep registry when the foundation and a Payments account are configured. `airwallex:payments-recover --sweep` also works in an account-only deployment without a Billing organization. [Native prerequisite #50](https://github.com/jojeringnax/airwallex-laravel/issues/50) owns fair progress; [#52](https://github.com/jojeringnax/airwallex-laravel/issues/52) owns the qualified queue profile. Manual recovery remains available without those optional sweep classes, and reports their absence if `--sweep` is requested.
@@ -47,6 +50,10 @@ $schedule->command('airwallex:payments-recover --family=prune --limit=100')
 ```
 
 Shared scheduler locks, database access, synchronized clocks, queue reservation/worker timeouts and supervision remain deployment prerequisites. Direct event recovery invokes listeners synchronously; receipt recovery enqueues stored jobs. Scheduling does not start workers. Monitor failed/expired leases, quarantines, unresolved operations, stale completed sweeps and undispatched observations. Provider sandbox delivery, client/wallet readiness and deployed-consumer qualification remain separate work.
+
+The `prepared` family runs with `all` and rejects operations still unclaimed after `airwallex.payments.prepared_timeout_seconds` (default 900). It records `failed` with `precondition_failed`, releases the command reservation and any unassigned Intent order reservation, and retains the command history. A command that has been claimed remains eligible for its ordinary read-only recovery. Authorize a fresh action key if you need to replace a rejected command.
+
+Recurring batches skip Intents in `SUCCEEDED` or `CANCELLED`, Refunds in `SETTLED` or `FAILED`, and Consents in `DISABLED`. Explicit reads and webhook reconciliation continue to observe these resources. Disputes continue to reconcile across stages and deposits continue to reconcile for reversals. [Payment statuses](https://www.airwallex.com/docs/payments/reference/payment-statuses) · [Refund lifecycle](https://www.airwallex.com/docs/payments/manage-payments/refunds)
 
 ## Superseded unknown creations
 

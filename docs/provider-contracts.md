@@ -57,9 +57,11 @@ The provider omitted cleared optional limit fields. Those omissions plus canonic
 
 Validation must cover success and malformed/foreign-ID/owner/version cases with real SDK decoding, precise numbers/dates, direct/wrapped events, all-page failure, stale history, timed-out writes and queue recovery. Sanitized fixtures must name the selected version and be described as synthetic contract fixtures, never provider observations.
 
-## Payment Intent discovery
+## Payments creation discovery
 
 For API `2026-08-21`, List Payment Intents exposes `merchant_order_id`, zero-based `page_num` and `page_size` query parameters and returns `items` and `has_more`. The released SDK v0.2.0 schema declares the same fields, account resource level and Payment Acceptance Read permission. Laravel lists under its configured login account. The only candidate in a complete response is a locator for canonical Retrieve, which must prove the original request, customer, order and exact amount/currency. An empty result leaves the creation outcome unknown. Deterministic fixtures exercise this contract without an account lookup. [Airwallex List Payment Intents](https://www.airwallex.com/docs/api/payments/payment_intents/list) · [SDK v0.2.0 schema](https://github.com/jojeringnax/airwallex-php-sdk/blob/67a1002072c9659442dcb2dec92f835b579c3bb0/resources/contracts/payments/payment_intents.json)
+
+List Payments Customers at the same API version filters by `merchant_customer_id` and uses the same pagination. The SDK v0.3.0 account-scoped schema supplies that filter and a Customer `request_id`. Canonical Retrieve must prove the original request and profile under the same merchant customer identifier before adoption. [Airwallex List Customers](https://www.airwallex.com/docs/api/payments/customers/list) · [SDK v0.3.0 schema](https://github.com/jojeringnax/airwallex-php-sdk/blob/v0.3.0/resources/contracts/payments/customers.json)
 
 ## Standalone browser card setup
 

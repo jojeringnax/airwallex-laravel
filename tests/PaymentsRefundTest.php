@@ -10,6 +10,7 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
@@ -317,11 +318,35 @@ class PaymentsRefundTest extends TestCase
         try {
             $this->payments->refundIntent($this->intent, 'uncaptured', '1');
             self::fail('Authorization was treated as captured cash.');
-        } catch (ConflictException) {
+        } catch (ConflictException $error) {
+            self::assertNotInstanceOf(ConcurrentObservationException::class, $error);
             self::assertSame(0, $this->writes());
         }
         $this->expectException(ConflictException::class);
         $this->payments->refundIntent($this->intent, 'override', '1', ['payment_intent_id' => 'foreign']);
+    }
+
+    public function test_refund_retries_the_original_prepared_key_after_a_revision_race(): void
+    {
+        $this->pages = function (): array {
+            Intent::query()->whereKey($this->intent->id)->increment('revision');
+
+            return ['items' => [], 'has_more' => false];
+        };
+        try {
+            $this->payments->refundIntent($this->intent, 'revision-race', '1');
+            self::fail('A refund was sent from a superseded observation.');
+        } catch (ConcurrentObservationException $error) {
+            $operation = Operation::query()->where('action_key', 'revision-race')->firstOrFail();
+            self::assertSame($operation->id, $error->operationId);
+            self::assertSame('prepared', $operation->status);
+            self::assertSame(0, $this->writes());
+        }
+
+        $this->pages = null;
+        $refund = $this->payments->refundIntent($this->intent, 'revision-race', '1');
+        self::assertSame($operation->id, $refund->operation_id);
+        self::assertSame(1, $this->writes());
     }
 
     public function test_exact_unsigned_reservation_subtraction_borrows_without_floats(): void

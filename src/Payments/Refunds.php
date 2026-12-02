@@ -8,9 +8,11 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
+use Jojeringnax\AirwallexLaravel\Exception\StaleObservationException;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Intent;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
@@ -60,8 +62,11 @@ class Refunds
             $remote = $this->allRemote($canonical);
             $check = function () use ($customer, $canonical, $remote, $refund): void {
                 $current = $this->intents->owned($customer, $canonical);
-                if ($current->revision !== $canonical->revision || ! $current->paid()) {
-                    throw new ConflictException('Refund requires an unchanged canonical successful capture.');
+                if ($current->revision !== $canonical->revision) {
+                    throw new ConcurrentObservationException('Payments intent changed before the refund could be claimed.', $refund->operation_id);
+                }
+                if (! $current->paid()) {
+                    throw new ConflictException('Refund requires a canonical successful capture.');
                 }
                 $available = $this->availableUnits($current, $remote, $refund->id);
                 if (Amount::compare(Amount::units($refund->amount, $refund->currency), $available) > 0) {
@@ -78,6 +83,9 @@ class Refunds
                 fn (array $response) => $this->confirm($customer, $refund, $operation, $response['id']),
                 $check,
             );
+        } catch (ConcurrentObservationException|StaleObservationException) {
+            // The preflight did not claim the write. Keep its original key available for retry.
+            throw new ConcurrentObservationException('Refresh the original Payments intent and retry the same refund command.', $operation->id);
         } catch (Throwable $error) {
             // Only an unattempted local precondition can release its financial mutex.
             $this->operations->rejectPrepared($operation);
@@ -218,9 +226,11 @@ class Refunds
         return DB::transaction(function () use ($customer, $refund, $intent, $remote, $id): Refund {
             $this->lockCustomer($customer);
             [, $current, $currentIntent] = $this->owned($customer, $refund);
-            if ($current->revision !== $refund->revision || $currentIntent->revision !== $intent->revision
-                || ($current->remote_id !== null && $current->remote_id !== $id)) {
-                throw new ConflictException('Refund or its original payment changed during canonical observation.');
+            if ($current->remote_id !== null && $current->remote_id !== $id) {
+                throw new ConflictException('Refund identity changed during canonical observation.');
+            }
+            if ($current->revision !== $refund->revision || $currentIntent->revision !== $intent->revision) {
+                throw new ConcurrentObservationException('Refund or its original payment changed during canonical observation.');
             }
 
             return $this->project($current, $currentIntent, $remote);
