@@ -327,12 +327,14 @@ class PaymentsWebhookTest extends TestCase
         MethodObservation::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id, 'remote_id' => 'mtd-one', 'status' => 'CREATED', 'method_type' => 'card', 'provider_updated_at' => '2026-11-11T08:00:00Z']);
         $instrument = Instrument::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id, 'remote_id' => 'cst-one', 'method_id' => 'mtd-one', 'status' => 'VERIFIED', 'method_status' => 'CREATED', 'method_type' => 'card', 'snapshot' => []]);
         DB::table('airwallex_payment_instrument_defaults')->insert(['customer_id' => $this->customer->id, 'instrument_id' => $instrument->id]);
-        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'mtd-one', 'customer_id' => 'cus-one', 'status' => 'DISABLED', 'type' => 'card', 'updated_at' => '2026-11-11T09:00:01Z']));
+        $card = ['fingerprint' => 'synthetic-fingerprint', 'issuer_country_code' => 'AU', 'card_type' => 'CREDIT'];
+        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'mtd-one', 'customer_id' => 'cus-one', 'status' => 'DISABLED', 'type' => 'card', 'updated_at' => '2026-11-11T09:00:01Z', 'card' => $card]));
         $receipt = $this->postDelivery($this->body('method-disabled', ['name' => 'payment_method.disabled', 'data' => ['object' => ['id' => 'mtd-one']]]));
         $this->work('payment-receipts');
         self::assertSame('processed', $receipt->fresh()->status);
         self::assertSame('VERIFIED', $instrument->fresh()->status);
         self::assertSame('DISABLED', $instrument->fresh()->method_status);
+        self::assertSame(['brand' => null, 'last4' => null, 'expiry_month' => null, 'expiry_year' => null, ...$card], $instrument->fresh()->card());
         self::assertNull(DB::table('airwallex_payment_instrument_defaults')->value('instrument_id'));
         self::assertSame('/api/v1/pa/payment_methods/mtd-one', $http->requests[1]->getUri()->getPath());
         self::assertCount(2, $http->requests);

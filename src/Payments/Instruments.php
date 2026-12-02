@@ -105,8 +105,7 @@ class Instruments
             $instruments = Instrument::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'method_id' => $methodId])->get();
             foreach ($instruments as $instrument) {
                 $snapshot = $instrument->getAttribute('snapshot');
-                $snapshot['method'] = ['id' => $methodId, 'customer_id' => $method['customer_id'], 'type' => $method['type'], 'status' => $method['status'], 'updated_at' => $method['updated_at'],
-                    'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))];
+                $snapshot['method'] = $this->methodSnapshot($method);
                 $instrument->forceFill(['method_status' => $method['status'], 'method_type' => $method['type'], 'snapshot' => $snapshot, 'revision' => $instrument->revision + 1])->save();
                 if ($method['status'] !== 'CREATED') {
                     Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
@@ -428,8 +427,7 @@ class Instruments
                     ? $operation->intent['metadata'][self::MARKER]
                     : $instrument->getAttribute('correlation_key'),
                 'snapshot' => ['consent' => array_intersect_key($remote, array_flip(['id', 'customer_id', 'status', 'next_triggered_by', 'merchant_trigger_reason', 'created_at', 'updated_at'])),
-                    'method' => $method === null ? null : ['id' => $methodId, 'customer_id' => $method['customer_id'], 'type' => $method['type'], 'status' => $method['status'], 'updated_at' => $method['updated_at'],
-                        'card' => array_intersect_key($method['card'] ?? [], array_flip(['last4', 'brand', 'expiry_month', 'expiry_year']))]],
+                    'method' => $method === null ? null : $this->methodSnapshot($method)],
                 'revision' => ($current->revision ?? 0) + 1, 'synced_at' => now()->utc()]);
             if ($requireMerchantAuthorization) {
                 $this->assertMerchantUsable($instrument, $method['updated_at'] ?? null);
@@ -444,6 +442,14 @@ class Instruments
 
             return $instrument;
         });
+    }
+
+    private function methodSnapshot(array $method): array
+    {
+        return [
+            ...array_intersect_key($method, array_flip(['id', 'customer_id', 'type', 'status', 'updated_at'])),
+            'card' => Instrument::cardSnapshot($method['card'] ?? null),
+        ];
     }
 
     private function method(Customer $customer, string $id): array

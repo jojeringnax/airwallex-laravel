@@ -61,7 +61,8 @@ class PaymentsInstrumentTest extends TestCase
     private function method(array $overrides = []): array
     {
         return array_replace(['id' => 'mtd-one', 'customer_id' => 'cus-one', 'status' => 'CREATED', 'type' => 'card', 'updated_at' => '2026-11-11T09:00:00Z',
-            'card' => ['last4' => '0008', 'brand' => 'visa', 'expiry_month' => '12', 'expiry_year' => '2030']], $overrides);
+            'card' => ['brand' => 'visa', 'last4' => '0008', 'expiry_month' => '12', 'expiry_year' => '2030',
+                'fingerprint' => 'synthetic-fingerprint', 'issuer_country_code' => 'AU', 'card_type' => 'CREDIT']], $overrides);
     }
 
     private function seedInstrument(): Instrument
@@ -219,8 +220,10 @@ class PaymentsInstrumentTest extends TestCase
     public function test_duplicate_completion_and_default_use_canonical_card_state_without_financial_mutations(): void
     {
         $instrument = $this->seedInstrument();
+        self::assertNull($instrument->card()['fingerprint']);
         $status = 'VERIFIED';
         $http = $this->transport(fn (RequestInterface $request) => FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method() : $this->consent(['status' => $status])));
+        self::assertSame($this->method()['card'], app(Instruments::class)->complete($this->customer, 'cst-one')->card());
         app(Instruments::class)->setDefault($this->customer, $instrument);
         foreach ([1, 2] as $repeat) {
             self::assertSame($instrument->id, app(Instruments::class)->verified($this->customer, 'cst-one')->id);
@@ -387,7 +390,9 @@ class PaymentsInstrumentTest extends TestCase
 
             return FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method() : $this->consent(['id' => basename($request->getUri()->getPath())]));
         });
-        self::assertCount(2, app(Instruments::class)->all($this->customer));
+        $cards = app(Instruments::class)->all($this->customer);
+        self::assertCount(2, $cards);
+        self::assertSame([$this->method()['card'], $this->method()['card']], $cards->map(fn (Instrument $instrument) => $instrument->card())->all());
         self::assertSame(2, Instrument::count());
         $this->transport(fn () => FakeHttpClient::json(['items' => [$this->consent(['id' => 'cst-new'])], 'has_more' => true]));
         try {

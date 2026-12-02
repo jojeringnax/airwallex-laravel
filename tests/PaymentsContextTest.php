@@ -147,12 +147,19 @@ class PaymentsContextTest extends TestCase
         self::assertSame(0, Instrument::count());
 
         $consent['status'] = 'VERIFIED';
+        $card = ['brand' => 'visa', 'last4' => '0008', 'expiry_month' => '12', 'expiry_year' => '2030',
+            'fingerprint' => 'synthetic-fingerprint', 'issuer_country_code' => 'AU', 'card_type' => 'DEBIT'];
+        $method['card'] = [...$card, 'number' => 'synthetic-PAN', 'cvc' => 'synthetic-CVC', 'name' => 'synthetic-cardholder'];
         $instrument = $owner->completeCardSetup('cst-one', 'mtd-one');
         self::assertSame($customer->id, $instrument->customer_id);
         self::assertSame('mtd-one', $instrument->method_id);
         self::assertSame('customer', $instrument->next_triggered_by);
         self::assertNull($instrument->getAttribute('correlation_key'));
         self::assertStringNotContainsString('synthetic-consent-secret', json_encode($instrument->snapshot, JSON_THROW_ON_ERROR));
+        self::assertSame($card, $instrument->card());
+        self::assertSame($card, $instrument->fresh()->getAttribute('snapshot')['method']['card']);
+        self::assertStringNotContainsString('synthetic-fingerprint', $instrument->toJson());
+        self::assertStringNotContainsString('synthetic-fingerprint', DB::table($instrument->getTable())->value('snapshot'));
         self::assertSame($instrument->id, $owner->completeCardSetup('cst-one', 'mtd-one')->id);
         self::assertSame(1, Instrument::count());
         self::assertSame(0, Operation::count());
