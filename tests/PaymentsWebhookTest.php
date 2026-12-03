@@ -33,6 +33,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Recovery;
 use Jojeringnax\AirwallexLaravel\Services\OperationReleases;
 use Jojeringnax\AirwallexLaravel\Tests\Support\FakeHttpClient;
 use Jojeringnax\AirwallexLaravel\Tests\Support\TestDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
@@ -449,6 +450,45 @@ class PaymentsWebhookTest extends TestCase
             self::assertSame($prepared->id, $error->operationId);
         }
         self::assertCount(2, $http->requests);
+    }
+
+    #[DataProvider('creationReadRaces')]
+    public function test_created_receipt_can_prove_the_creation_during_its_initial_canonical_read(bool $advancedRequestId): void
+    {
+        $receipt = null;
+        $interleaved = false;
+        $http = $this->transport(function (RequestInterface $request) use (&$receipt, &$interleaved, $advancedRequestId) {
+            if ($request->getMethod() === 'POST') {
+                $operation = Operation::where('action_key', 'create-race')->firstOrFail();
+                $this->state = [...$this->state, 'id' => 'int-new', 'merchant_order_id' => 'order-new', 'request_id' => $operation->request_id];
+
+                return FakeHttpClient::json($this->state);
+            }
+            if (! $interleaved) {
+                $interleaved = true;
+                $receipt = $this->postDelivery($this->body('concurrent-create', ['name' => 'payment_intent.created',
+                    'data' => ['object' => ['id' => 'int-new', 'request_id' => $this->state['request_id']]]]));
+                app(Receipts::class)->process($receipt->id);
+                if ($advancedRequestId) {
+                    $this->state['request_id'] = 'another-provider-action';
+                }
+            }
+
+            return FakeHttpClient::json($this->state);
+        });
+
+        $intent = app(Intents::class)->create($this->customer, 'create-race', 'order-new', '10', 'USD');
+
+        self::assertSame('recorded_creation_recovered', $receipt?->fresh()->last_error);
+        self::assertSame('int-new', $intent->remote_id);
+        self::assertSame('succeeded', Operation::findOrFail($intent->operation_id)->status);
+        self::assertSame(1, Observation::where('resource_id', $intent->id)->count());
+        self::assertSame(['POST', 'POST', 'GET', 'GET'], array_map(fn ($request) => $request->getMethod(), $http->requests));
+    }
+
+    public static function creationReadRaces(): array
+    {
+        return ['revision advanced' => [false], 'provider request ID advanced' => [true]];
     }
 
     public function test_refund_received_is_pending_and_accepted_settled_observations_keep_one_financial_identity(): void

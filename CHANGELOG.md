@@ -1,5 +1,12 @@
 # Release notes
 
+## 0.6.1
+
+- Return the owned PaymentIntent when a concurrent receipt has already proven its creation. Canonical Intent reads and confirmation of journaled actions retry a bounded number of revision races using fresh reads.
+- Accept forward capture and settlement status changes for the same latest PaymentAttempt when Airwallex reports the same timestamp. Paid Intents remain readable for refund preflight and recovery.
+
+Upgrading from v0.6.0 requires no additional migration or SDK upgrade.
+
 ## 0.5.0
 
 Add a card for an existing Payments Customer through [standalone browser setup](docs/instruments.md#add-a-card-without-an-order-payment). Laravel issues a short-lived credential for the authorized billable and verifies the returned Consent and Method in the same Payments account.

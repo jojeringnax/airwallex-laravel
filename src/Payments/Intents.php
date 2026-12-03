@@ -26,6 +26,8 @@ use Throwable;
 
 class Intents
 {
+    private const CAPTURE_ATTEMPT_ORDER = ['AUTHORIZED' => 0, 'CAPTURE_REQUESTED' => 1, 'SETTLED' => 2, 'PAID' => 3];
+
     public function __construct(private readonly Context $context, private readonly Customers $customers, private readonly Operations $operations, private readonly Observations $observations) {}
 
     public function create(Customer $customer, string $key, string $merchantOrderId, mixed $amount, string $currency, array $options = []): Intent
@@ -69,9 +71,7 @@ class Intents
 
         return $this->operations->execute($operation,
             fn () => app(Client::class)->sdk->payments()->paymentIntents()->create([...$operation->intent, 'request_id' => $operation->request_id]),
-            fn (array $remote, Operation $acknowledgedOperation) => $acknowledgedOperation->status === 'succeeded'
-                ? $this->owned($customer, $intent)
-                : $this->confirm($customer, $intent, $acknowledgedOperation, $remote['id']),
+            fn (array $remote, Operation $acknowledgedOperation) => $this->confirm($customer, $intent, $acknowledgedOperation, $remote['id']),
         );
     }
 
@@ -81,22 +81,20 @@ class Intents
         if ($intent->remote_id === null) {
             throw new ConflictException('Recover the original intent creation before reconciliation.', $intent->operation_id);
         }
-        $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentIntents()->retrieve($intent->remote_id));
+        [$current] = $this->readCurrent($customer, $intent, $intent->remote_id);
 
-        return $this->observe($customer, $intent, $remote, $intent->remote_id);
+        return $current;
     }
 
     public function bootstrap(Customer $customer, Intent $intent): BrowserIntent
     {
         $intent = $this->owned($customer, $intent);
-        if ($this->customers->current($customer)->disabled_at !== null) {
-            throw new ConflictException('Offboarded customers cannot receive browser payment credentials.');
-        }
+        $this->assertBrowserCredentialsAllowed($customer);
         if ($intent->remote_id === null) {
             throw new ConflictException('An owned confirmed intent is required for browser bootstrap.');
         }
-        $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentIntents()->retrieve($intent->remote_id));
-        $intent = $this->observe($customer, $intent, $remote, $intent->remote_id);
+        [$intent, $remote] = $this->readCurrent($customer, $intent, $intent->remote_id);
+        $this->assertBrowserCredentialsAllowed($customer);
         if (! is_string($remote['client_secret'] ?? null) || $remote['client_secret'] === '') {
             throw new EvidenceException('Provider did not return client bootstrap.');
         }
@@ -109,6 +107,17 @@ class Intents
         $intent = $this->reconcile($customer, $intent);
 
         return $this->readAttempt($intent, $attemptId);
+    }
+
+    /** @return array{Intent, array} */
+    private function readCurrent(Customer $customer, Intent $intent, string $id): array
+    {
+        return retry(3, function () use ($customer, $intent, $id): array {
+            $current = $this->owned($customer, $intent);
+            $remote = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentIntents()->retrieve($id));
+
+            return [$this->observe($customer, $current, $remote, $id), $remote];
+        }, when: fn (Throwable $exception): bool => $exception instanceof ConcurrentObservationException);
     }
 
     public function savedCardChallenge(Customer $customer, Intent $intent, string $consentId): BrowserChallenge
@@ -523,7 +532,35 @@ class Intents
 
     private function confirm(Customer $customer, Intent $intent, Operation $operation, string $id): Intent
     {
-        return app(CreationRetries::class)->during($operation, fn () => $this->confirmCurrent($customer, $intent, $operation, $id));
+        $retries = app(CreationRetries::class);
+
+        return $retries->during($operation, fn () => retry(3, function () use ($customer, $intent, $operation, $id): Intent {
+            $proven = $this->provenIntent($customer, $intent, $operation, $id);
+            if ($proven !== null) {
+                return $proven;
+            }
+            try {
+                return $this->confirmCurrent($customer, $this->owned($customer, $intent), $operation, $id);
+            } catch (ConcurrentObservationException|EvidenceException $exception) {
+                // A receipt can commit this action before the response reaches projection or correlation.
+                return $this->provenIntent($customer, $intent, $operation, $id) ?? throw $exception;
+            }
+        }, when: fn (Throwable $exception): bool => $exception instanceof ConcurrentObservationException));
+    }
+
+    private function provenIntent(Customer $customer, Intent $intent, Operation $operation, string $id): ?Intent
+    {
+        app(CreationRetries::class)->assertCurrent($operation, $id);
+        if ($operation->status !== 'succeeded') {
+            return null;
+        }
+        $current = $this->owned($customer, $intent);
+        if ($operation->remote_id !== $id || $current->remote_id !== $id
+            || ($operation->kind === 'intent.create' ? $current->operation_id !== $operation->id : $operation->target_id !== $id)) {
+            throw new EvidenceException('Proven Payments action contradicts the acknowledged intent.');
+        }
+
+        return $current;
     }
 
     private function confirmCurrent(Customer $customer, Intent $intent, Operation $operation, string $id): Intent
@@ -650,8 +687,13 @@ class Intents
                 $previousUpdate = $current->snapshot['latest_payment_attempt']['updated_at'] ?? null;
                 $attemptOrder = is_string($attemptUpdatedAt) && is_string($previousUpdate)
                     ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
-                if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0) {
+                $attemptAdvanced = $attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
+                    && self::CAPTURE_ATTEMPT_ORDER[$attemptStatus] > self::CAPTURE_ATTEMPT_ORDER[$previousStatus];
+                if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0 && ! $attemptAdvanced) {
                     throw new EvidenceException('Payments attempt status contradicts the retained version.');
+                }
+                if ($attemptAdvanced && ! is_string($attemptUpdatedAt)) {
+                    $attemptUpdatedAt = $previousUpdate;
                 }
                 if ($previousStatus !== null && ($attemptStatus === null || $attemptOrder < 0)) {
                     $attemptStatus = $previousStatus;
@@ -720,6 +762,13 @@ class Intents
         }
 
         return $customer;
+    }
+
+    private function assertBrowserCredentialsAllowed(Customer $customer): void
+    {
+        if ($this->customers->current($customer)->disabled_at !== null) {
+            throw new ConflictException('Offboarded customers cannot receive browser payment credentials.');
+        }
     }
 
     private function requiresInstrumentProof(string $key): bool
