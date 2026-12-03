@@ -28,6 +28,8 @@ Listeners deduplicate delivery IDs and separately reconcile financial identity/c
 
 Intent observations include `payment_attempt_id` and `payment_attempt_status` when the canonical Intent supplies a latest Attempt identity and status. A new failed attempt can deliver an observation even when the Intent stays in `REQUIRES_PAYMENT_METHOD`. The feed observes the latest canonical Attempt visible at each read. If several attempts finish between reads, use the SDK Attempt list for complete history. The first enriched observation of an existing Intent may produce one additional delivery under its unchanged `financial_identity`.
 
+For the same Attempt at an equal version, canonical reads accept forward changes among `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` and `PAID`, including skipped intermediate states. An older changed status, an equal-version backward change or a different Attempt identity at the same Intent version still fails the evidence check. The Intent's captured amount and financial identity continue to govern payment and refund eligibility. [Provider evidence](provider-contracts.md#payment-attempts-and-saved-card-authentication)
+
 Manual bounded reads/recovery use `airwallex:payments-recover`:
 
 | Options | Behavior |

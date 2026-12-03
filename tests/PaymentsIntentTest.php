@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConcurrentObservationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OpenTransactionException;
@@ -732,6 +733,74 @@ class PaymentsIntentTest extends TestCase
         self::assertTrue($this->payments->continueIntent($intent)->paid());
     }
 
+    #[DataProvider('intentReadMethods')]
+    public function test_intent_reads_retry_when_a_concurrent_observation_wins(string $method): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->advance(['status' => 'SUCCEEDED', 'captured_amount' => '10.00',
+            'latest_payment_attempt' => ['id' => 'attempt-new', 'status' => 'CAPTURE_REQUESTED']]);
+        $this->attempts['attempt-new'] = ['id' => 'attempt-new', 'payment_intent_id' => $intent->remote_id, 'status' => 'CAPTURE_REQUESTED'];
+        $this->beforeRead = function () use ($intent): void {
+            $this->beforeRead = null;
+            $this->payments->reconcileIntent($intent);
+        };
+
+        $result = $this->payments->{$method}($intent);
+
+        self::assertSame(match ($method) {
+            'reconcileIntent' => 'SUCCEEDED',
+            'paymentAttempt' => 'CAPTURE_REQUESTED',
+            'intentBootstrap' => 'SUCCEEDED',
+        }, $method === 'intentBootstrap' ? $result->intent->status : $result->status);
+        self::assertCount(4, $this->intentReads());
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function intentReadMethods(): array
+    {
+        return [['reconcileIntent'], ['paymentAttempt'], ['intentBootstrap']];
+    }
+
+    public function test_intent_read_stops_retrying_under_continuous_revision_contention(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->beforeRead = fn () => Intent::query()->whereKey($intent->id)->increment('revision');
+
+        try {
+            $this->payments->reconcileIntent($intent);
+            self::fail('Continuous contention must surface after the bounded reads.');
+        } catch (ConcurrentObservationException) {
+            self::assertCount(4, $this->intentReads());
+            self::assertSame(1, $this->writes());
+        }
+    }
+
+    public function test_same_version_attempt_can_advance_through_capture_and_settlement(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->advance(['status' => 'SUCCEEDED', 'captured_amount' => '10.00',
+            'latest_payment_attempt' => ['id' => 'attempt', 'status' => 'CAPTURE_REQUESTED', 'updated_at' => '2026-11-11T12:00:00Z']]);
+
+        foreach (['CAPTURE_REQUESTED', 'SETTLED', 'PAID'] as $status) {
+            $this->state['latest_payment_attempt']['status'] = $status;
+            $paid = $this->payments->reconcileIntent($intent);
+            self::assertTrue($paid->paid());
+            self::assertSame($status, $paid->snapshot['latest_payment_attempt']['status']);
+        }
+        foreach ([['attempt', 'SETTLED'], ['different-attempt', 'PAID']] as [$id, $status]) {
+            $this->state['latest_payment_attempt']['id'] = $id;
+            $this->state['latest_payment_attempt']['status'] = $status;
+            try {
+                $this->payments->reconcileIntent($intent);
+                self::fail('Conflicting attempt evidence must fail.');
+            } catch (EvidenceException) {
+                self::assertSame('attempt', $intent->fresh()->snapshot['latest_payment_attempt']['id']);
+                self::assertSame('PAID', $intent->fresh()->snapshot['latest_payment_attempt']['status']);
+            }
+        }
+        self::assertSame(['payment_intent/intent-owned'], Observation::all()->pluck('payload.financial_identity')->unique()->all());
+    }
+
     #[DataProvider('cancellationResponses')]
     public function test_cancellation_remains_reserved_until_positive_canonical_termination(string $response, ?int $errorStatus = null): void
     {
@@ -796,6 +865,23 @@ class PaymentsIntentTest extends TestCase
             'rate limit' => ['transient', 429],
             'server error' => ['transient', 500],
         ];
+    }
+
+    public function test_cancel_confirmation_retries_a_canonical_read_without_replaying_the_write(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->afterWrite = function (Operation $operation, array &$state) use ($intent): void {
+            $state['status'] = 'CANCELLED';
+            $this->beforeRead = function () use ($intent): void {
+                $this->beforeRead = null;
+                $this->payments->reconcileIntent($intent);
+            };
+        };
+
+        self::assertSame('CANCELLED', $this->payments->cancelIntent($intent, 'cancel')->status);
+        self::assertSame('succeeded', Operation::where('action_key', 'cancel')->firstOrFail()->status);
+        self::assertSame(2, $this->writes());
+        self::assertCount(5, $this->intentReads());
     }
 
     public function test_saved_card_claim_rechecks_revocation_after_canonical_preflight_without_a_charge(): void
