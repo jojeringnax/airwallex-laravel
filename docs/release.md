@@ -12,7 +12,7 @@ python3 tools/test_qualify_candidate.py
 python3 tools/qualify-candidate.py \
   --candidate FULL_40_CHARACTER_COMMIT \
   --composer /absolute/path/composer-2.11.2.phar \
-  --sdk-version 0.3.0 --track all \
+  --sdk-version 0.3.3 --track all \
   --laravel 13 --database sqlite --dependencies latest \
   --workspace build/qualification \
   --output build/candidates
@@ -47,17 +47,17 @@ The final candidate's external evidence records its exact source/SDK revisions, 
 
 ## Adoption tracks and SDK selection
 
-All shipped features require the released SDK v0.3 minor line. Qualify the published v0.3.0 source through Packagist without a sibling repository:
+The package supports the released SDK v0.3 line. Qualify the exact archive with the token-refresh fix by selecting v0.3.3 from Packagist.
 
 ```sh
 python3 tools/qualify-candidate.py \
   --candidate FULL_PACKAGE_COMMIT \
   --composer /absolute/path/composer-2.11.2.phar \
-  --sdk-version 0.3.0 \
+  --sdk-version 0.3.3 \
   --track all --laravel 13 --database sqlite --dependencies latest
 ```
 
-The optional `--sdk-version` accepts one exact stable version and adds it only to the isolated consumer's requirements. The package's distributed `^0.3.0` constraint is preserved. Composer must satisfy both requirements; the tool verifies the resolved version and matching GitHub source/dist commit and records the public distribution provenance. CI uses `--sdk-version 0.3.0` across its lowest/latest adoption consumers. Applications must satisfy that baseline and qualify their own installed graph.
+The optional `--sdk-version` accepts one exact stable version and adds it only to the isolated consumer's requirements. The package's distributed `^0.3.0` constraint is preserved. Composer must satisfy both requirements; the tool verifies the resolved version and matching GitHub source/dist commit and records the public distribution provenance. CI selects SDK v0.3.0 for lowest and v0.3.3 for latest adoption consumers. Applications that need early token refresh should select SDK v0.3.3 or later on the v0.3 line in their own lock.
 
 For an unreleased SDK change, `--sdk-repo /absolute/read-only/sdk-repository --sdk-candidate FULL_REVIEWED_SDK_COMMIT` instead exports that exact Git commit into a ZIP with a visibly development `0.3.1-dev` descriptor. This mode records SDK hashes/manifests and compares installed SDK bytes; tagged-release qualification remains pending. It cannot be combined with `--sdk-version`.
 

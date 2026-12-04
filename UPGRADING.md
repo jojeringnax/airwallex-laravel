@@ -1,5 +1,15 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.1
+
+Update the Laravel package and SDK in the application lock together:
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.2" "jojeringnax/airwallex-php-sdk:^0.3.3" --with-all-dependencies
+```
+
+The token refresh fix runs with SDK v0.3.3 or later on the v0.3 line. For an existing framework lock, update to Laravel 12.74.0 or 13.44.1 or later on the selected major before deploying. Run `composer audit --locked` on the application lock. Deploy the updated lock and restart long-running queue workers. The package schema and configuration are unchanged.
+
 ## Upgrading from 0.4.1
 
 Run `composer require jojeringnax/airwallex-laravel:^0.5.0 --with-all-dependencies`. Update any application-level SDK pin to allow `jojeringnax/airwallex-php-sdk:^0.3.0`. The API and webhook pin is `2026-08-21`. This upgrade requires no package migration.

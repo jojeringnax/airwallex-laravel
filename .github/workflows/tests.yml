@@ -94,12 +94,13 @@ jobs:
           LARAVEL_MAJOR: ${{ matrix.laravel }}
           DATABASE: ${{ matrix.backend }}
           DEPENDENCIES: ${{ matrix.dependencies }}
+          SDK_VERSION: ${{ matrix.dependencies == 'lowest' && '0.3.0' || '0.3.3' }}
         run: |
           curl --fail --location --silent --show-error --retry 3 https://getcomposer.org/download/2.11.2/composer.phar --output "$RUNNER_TEMP/airwallex-composer.phar"
           python3 tools/qualify-candidate.py \
             --candidate "$(git rev-parse HEAD)" \
             --composer "$RUNNER_TEMP/airwallex-composer.phar" \
-            --sdk-version 0.3.0 --preserve-sdk-objects \
+            --sdk-version "$SDK_VERSION" --preserve-sdk-objects \
             --track all \
             --laravel "$LARAVEL_MAJOR" --database "$DATABASE" \
             --dependencies "$DEPENDENCIES" \

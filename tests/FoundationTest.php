@@ -92,7 +92,8 @@ class FoundationTest extends TestCase
 
     public function test_sdk_performs_login_reuse_and_cache_reuse_across_worker_scopes(): void
     {
-        $expiry = gmdate('Y-m-d\TH:i:s\Z', time() + 1800);
+        $lifetime = 1800;
+        $expiry = gmdate('Y-m-d\TH:i:s\Z', time() + $lifetime);
         $writes = [];
         $this->app['events']->listen(KeyWritten::class, function (KeyWritten $event) use (&$writes): void {
             $writes[] = $event;
@@ -118,7 +119,8 @@ class FoundationTest extends TestCase
         $this->assertSame('', $http->requests[1]->getHeaderLine('x-on-behalf-of'));
         $this->assertCount(1, $writes);
         $this->assertSame($expiry, $writes[0]->value['expires_at']);
-        $this->assertEqualsWithDelta(strtotime($expiry) - time(), $writes[0]->seconds, 2);
+        $this->assertGreaterThan(0, $writes[0]->seconds);
+        $this->assertLessThanOrEqual($lifetime, $writes[0]->seconds);
     }
 
     public function test_configured_file_cache_shares_sdk_tokens_across_worker_scopes(): void
