@@ -733,6 +733,59 @@ class PaymentsIntentTest extends TestCase
         self::assertTrue($this->payments->continueIntent($intent)->paid());
     }
 
+    #[DataProvider('sameVersionCaptureEvidence')]
+    public function test_same_version_capture_requires_full_payment_on_the_original_received_attempt(
+        string $attemptId,
+        string $attemptStatus,
+        string $captured,
+        bool $accepted,
+        bool $olderAttempt = false,
+    ): void {
+        $this->afterWrite = function (Operation $operation, array &$state): void {
+            $state['latest_payment_attempt'] = [
+                'id' => 'attempt-original',
+                'status' => 'RECEIVED',
+                'updated_at' => $state['updated_at'],
+            ];
+        };
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $pending = $this->state;
+        $this->state['status'] = 'SUCCEEDED';
+        $this->state['captured_amount'] = $captured;
+        $this->state['latest_payment_attempt']['id'] = $attemptId;
+        $this->state['latest_payment_attempt']['status'] = $attemptStatus;
+        if ($olderAttempt) {
+            $this->state['latest_payment_attempt']['updated_at'] = '2026-11-11T11:59:59Z';
+        }
+
+        if ($accepted) {
+            self::assertTrue($this->payments->reconcileIntent($intent)->paid());
+            self::assertTrue($this->payments->reconcileIntent($intent)->paid());
+            self::assertSame('PAID', $intent->fresh()->snapshot['latest_payment_attempt']['status']);
+            self::assertCount(1, Observation::all()->filter(fn (Observation $row): bool => $row->payload['status'] === 'SUCCEEDED'));
+            $this->state = $pending;
+        }
+
+        try {
+            $this->payments->reconcileIntent($intent);
+            self::fail('Contradictory capture evidence changed the retained intent.');
+        } catch (EvidenceException) {
+            self::assertSame($accepted, $intent->fresh()->paid());
+        }
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function sameVersionCaptureEvidence(): array
+    {
+        return [
+            'confirmed full capture' => ['attempt-original', 'PAID', '10.00', true],
+            'another attempt' => ['attempt-other', 'PAID', '10.00', false],
+            'partial capture' => ['attempt-original', 'PAID', '5.00', false],
+            'attempt still pending' => ['attempt-original', 'RECEIVED', '10.00', false],
+            'older paid attempt evidence' => ['attempt-original', 'PAID', '10.00', false, true],
+        ];
+    }
+
     #[DataProvider('intentReadMethods')]
     public function test_intent_reads_retry_when_a_concurrent_observation_wins(string $method): void
     {

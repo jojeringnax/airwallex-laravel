@@ -675,20 +675,30 @@ class Intents
                 throw new StaleObservationException('Payments intent observation is older than retained evidence.');
             }
             $previousAttemptId = $this->latestAttemptId($current->snapshot);
-            if ($versionOrder === 0
+            $attemptStatus = Proof::identifier($remote['latest_payment_attempt']['status'] ?? null);
+            $attemptUpdatedAt = $remote['latest_payment_attempt']['updated_at'] ?? null;
+            $previousStatus = Proof::identifier($current->snapshot['latest_payment_attempt']['status'] ?? null);
+            $previousUpdate = $current->snapshot['latest_payment_attempt']['updated_at'] ?? null;
+            $attemptOrder = $previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)
+                && is_string($attemptUpdatedAt) && is_string($previousUpdate)
+                ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
+            // A canonical read can advance a received attempt to fully paid in the same timestamp tick.
+            $sameVersionCapture = $versionOrder === 0
+                && $attemptId !== null && $attemptId === $previousAttemptId
+                && $previousStatus === 'RECEIVED' && $attemptStatus === 'PAID'
+                && is_string($attemptUpdatedAt) && is_string($previousUpdate) && $attemptOrder >= 0
+                && $current->status === 'REQUIRES_PAYMENT_METHOD' && $remote['status'] === 'SUCCEEDED'
+                && $current->captured_amount !== null && Amount::units($current->captured_amount, $current->currency) === '0'
+                && $captured === Amount::canonical($current->amount, $current->currency);
+            if ($versionOrder === 0 && ! $sameVersionCapture
                 && ($current->status !== $remote['status'] || $current->captured_amount !== $captured
                     || ($previousAttemptId !== null && $attemptId !== null && $previousAttemptId !== $attemptId))) {
                 throw new EvidenceException('Equal-version Payments observations contain contradictory financial evidence.');
             }
-            $attemptStatus = Proof::identifier($remote['latest_payment_attempt']['status'] ?? null);
-            $attemptUpdatedAt = $remote['latest_payment_attempt']['updated_at'] ?? null;
             if ($previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)) {
-                $previousStatus = Proof::identifier($current->snapshot['latest_payment_attempt']['status'] ?? null);
-                $previousUpdate = $current->snapshot['latest_payment_attempt']['updated_at'] ?? null;
-                $attemptOrder = is_string($attemptUpdatedAt) && is_string($previousUpdate)
-                    ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
-                $attemptAdvanced = $attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
-                    && self::CAPTURE_ATTEMPT_ORDER[$attemptStatus] > self::CAPTURE_ATTEMPT_ORDER[$previousStatus];
+                $attemptAdvanced = $sameVersionCapture
+                    || ($attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
+                        && self::CAPTURE_ATTEMPT_ORDER[$attemptStatus] > self::CAPTURE_ATTEMPT_ORDER[$previousStatus]);
                 if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0 && ! $attemptAdvanced) {
                     throw new EvidenceException('Payments attempt status contradicts the retained version.');
                 }
