@@ -10,7 +10,7 @@ Start here when installing the package or writing application billing code. [Sco
 
 ## Install and configure
 
-Install with `composer require jojeringnax/airwallex-laravel:^0.6.2 --with-all-dependencies`. The package accepts SDK `jojeringnax/airwallex-php-sdk:^0.3.0`. Use SDK v0.3.3 or later on that line for early token refresh. Use the [exact review candidate archive](release.md) for pre-publication qualification. Existing applications should follow the [upgrade guidance](../UPGRADING.md) and check [supported runtimes and databases](compatibility.md).
+Install with `composer require jojeringnax/airwallex-laravel:^0.6.3 --with-all-dependencies`. The package accepts SDK `jojeringnax/airwallex-php-sdk:^0.3.0`. Use SDK v0.3.3 or later on that line for early token refresh. Use the [exact review candidate archive](release.md) for pre-publication qualification. Existing applications should follow the [upgrade guidance](../UPGRADING.md) and check [supported runtimes and databases](compatibility.md).
 
 Laravel discovers the provider automatically. Publish configuration, configure external credentials, and migrate:
 

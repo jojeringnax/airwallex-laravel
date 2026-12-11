@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.6.3
+
+- Accept a full capture that Airwallex reports at an unchanged Intent timestamp. A `REQUIRES_PAYMENT_METHOD` Intent with explicit zero capture advances to `SUCCEEDED` when the same latest PaymentAttempt advances from `RECEIVED` to `PAID` with a non-regressing Attempt timestamp and the full Intent amount captured. Canonical recovery still rejects a different Attempt, a partial capture, older Attempt evidence and a later pending observation at that timestamp.
+
+Follow the [upgrade from v0.6.2](UPGRADING.md#upgrading-from-062). The package schema, configuration and API/webhook version remain unchanged.
+
 ## 0.6.2
 
 Qualify this release with [SDK v0.3.3](https://github.com/jojeringnax/airwallex-php-sdk/releases/tag/v0.3.3), which refreshes access tokens early and handles a cached entry that expires during a request. The same SDK adds Apple Pay domain management for applications that configure their checkout domains.
