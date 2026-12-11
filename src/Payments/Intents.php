@@ -682,10 +682,11 @@ class Intents
             $attemptOrder = $previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)
                 && is_string($attemptUpdatedAt) && is_string($previousUpdate)
                 ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
-            // A canonical read can advance a received attempt to fully paid in the same timestamp tick.
+            // A canonical read can advance a received attempt to a full capture in the same timestamp tick. The Intent can
+            // report that capture while its attempt is still authorized, capture requested or settled, before it is paid.
             $sameVersionCapture = $versionOrder === 0
                 && $attemptId !== null && $attemptId === $previousAttemptId
-                && $previousStatus === 'RECEIVED' && $attemptStatus === 'PAID'
+                && $previousStatus === 'RECEIVED' && $attemptStatus !== null && isset(self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
                 && is_string($attemptUpdatedAt) && is_string($previousUpdate) && $attemptOrder >= 0
                 && $current->status === 'REQUIRES_PAYMENT_METHOD' && $remote['status'] === 'SUCCEEDED'
                 && $current->captured_amount !== null && Amount::units($current->captured_amount, $current->currency) === '0'
