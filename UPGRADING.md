@@ -1,5 +1,15 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.2
+
+Update the Laravel package in the application lock:
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.3"
+```
+
+The SDK requirement is unchanged. Keep SDK v0.3.3 or later on the v0.3 line for early token refresh. Run `composer audit --locked` on the application lock. Deploy the updated lock and restart long-running queue workers. The package schema and configuration are unchanged.
+
 ## Upgrading from 0.6.1
 
 Update the Laravel package and SDK in the application lock together:
