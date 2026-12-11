@@ -53,7 +53,7 @@ class WebhookProcessor
             $operations->where(fn ($query) => $query->where('target_id', $id)->orWhere('remote_id', $id));
             $operations->whereIn('status', ['in_flight', 'ambiguous', 'acknowledged', 'superseded'])->whereNotNull('lock_key');
             $operation = $operations->first();
-            if ($operation !== null && $family !== 'payment_method') {
+            if ($operation !== null) {
                 $this->recover($customer, $operation, $id);
             } else {
                 match (true) {
@@ -149,6 +149,7 @@ class WebhookProcessor
             str_starts_with($operation->kind, 'intent.') => app(Intents::class)->recover($customer, $operation, $id),
             str_starts_with($operation->kind, 'refund.') => app(Refunds::class)->recover($customer, $operation, $id),
             str_starts_with($operation->kind, 'consent.') => app(Instruments::class)->recover($operation, $id),
+            $operation->kind === Instruments::DISABLE_METHOD => app(Instruments::class)->recoverMethodDisable($operation, $id),
             default => throw new OwnershipException('Unsupported Payments webhook operation family.'),
         };
     }

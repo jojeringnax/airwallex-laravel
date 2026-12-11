@@ -34,6 +34,18 @@ Callbacks supply locators, never trusted success/status/customer/method claims. 
 
 `verify($customer, $key, $consentId, $methodId, $options)` accepts an owned tokenized card ID and optional `return_url`/`descriptor`, returning `BrowserSetup` with canonical status and an explicit response next action when present. Browser SDKs own card/device collection. `continueVerification($customer, $key, $consentId, $options)` accepts selected SDK `type`/`micro_deposit` continuation fields. `update($customer, $key, $consentId, $metadata)` retains reserved setup correlation metadata. `disable($customer, $key, $consentId)` revokes locally before attempting provider disable.
 
+### Disable a saved Method
+
+Authorize the entire funding source when the customer asks to remove a saved card. Several Consents can share one Method. Use `disable()` to end an individual Consent and `disableMethod()` to disable the funding source.
+
+```php
+$instruments->disableMethod($customer, $persistedMethodDisableKey, $ownedMethodId);
+```
+
+Method disable requires SDK v0.3.1 or later. The command keeps one request ID, revokes all local instruments referencing that Method, and clears any affected default before the provider write. Laravel sends the Method disable and retains the Consent records for canonical reconciliation. Airwallex also disabled the linked Consent in the recorded Sandbox case. Authorize the Method command with the possible effect on all agreements using that funding source. [Provider evidence](provider-contracts.md#payment-method-disable)
+
+If the outcome is ambiguous, retry with the same key or run `php artisan airwallex:payments-recover --family=operation --id=LOCAL_OPERATION_ID`. Recovery reads the original Method and releases the reservation after canonical `DISABLED` evidence. It leaves local revocation in effect during the hold.
+
 All mutations use durable original action/request IDs. Creation recovery proves original options/customer/correlation metadata; other uncertain actions require target and matching canonical request identity/effect. Insufficient evidence retains ambiguity and the mutex. `recover($operation, $operatorKnownConsentId)` reads only, rejecting never-attempted/failed actions. No request-ID lookup, safe replay interval or absence proof is assumed.
 
 Local defaults are preferences: `setDefault($customer, null)` clears one. No provider default/detach/delete endpoint is fabricated. Disable clears the default and preserves local revocation through timeout and late reads; history remains. All Consent mutations share the Customer's durable mutex with Payments financial commands. Unresolved noncreation actions and known-resource mutations retain their same-customer holds. A new creation key can supersede an attempted unknown-ID creation under the [retry policy](operations.md#retrying-an-unknown-creation), deliberately permitting a duplicate. Charge reservations recheck local usability under the Customer lock; already claimed charges finish/recover their original workflow. Changing defaults or disabling consent does not cancel/refund pending charges or change active Billing subscription Sources.

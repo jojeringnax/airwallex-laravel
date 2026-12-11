@@ -11,6 +11,7 @@ use Jojeringnax\AirwallexLaravel\BillingContext;
 use Jojeringnax\AirwallexLaravel\Contracts\InstrumentRevocationHandler;
 use Jojeringnax\AirwallexLaravel\Events\PaymentObserved;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
@@ -23,6 +24,7 @@ use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Instrument;
 use Jojeringnax\AirwallexLaravel\Payments\Models\MethodObservation;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Operation;
+use Jojeringnax\AirwallexLaravel\Payments\Recovery;
 use Jojeringnax\AirwallexLaravel\Services\CreationRetries;
 use Jojeringnax\AirwallexLaravel\Services\OperationManager;
 use Jojeringnax\AirwallexLaravel\Services\RecoveryManager;
@@ -122,21 +124,37 @@ class PaymentsInstrumentTest extends TestCase
         }
     }
 
-    public function test_adoption_rejects_method_version_superseded_between_canonical_reads_and_projection(): void
+    #[DataProvider('adoptionEntryPoints')]
+    public function test_adoption_rejects_method_version_superseded_between_canonical_reads_and_projection(bool $list): void
     {
         $updatedAt = '2026-11-11T09:01:00Z';
         $this->app['events']->listen('eloquent.saved: '.MethodObservation::class, function (MethodObservation $method) use ($updatedAt): void {
-            DB::afterCommit(static fn () => MethodObservation::query()->whereKey($method->id)->update(['provider_updated_at' => $updatedAt]));
+            DB::afterCommit(static fn () => MethodObservation::query()->whereKey($method->id)->update(['status' => 'DISABLED', 'provider_updated_at' => $updatedAt]));
         });
-        $this->transport(fn (RequestInterface $request) => FakeHttpClient::json(str_contains($request->getUri()->getPath(), '/payment_methods/') ? $this->method() : $this->consent()));
+        $this->transport(fn (RequestInterface $request) => FakeHttpClient::json(match (true) {
+            str_contains($request->getUri()->getPath(), '/payment_methods/') => $this->method(),
+            str_ends_with($request->getUri()->getPath(), '/payment_consents') => ['items' => [$this->consent()], 'has_more' => false],
+            default => $this->consent(),
+        }));
 
         try {
-            app(Instruments::class)->adoptVerifiedCard($this->customer, 'cst-one', 'mtd-one');
+            $instruments = app(Instruments::class);
+            if ($list) {
+                $instruments->all($this->customer);
+            } else {
+                $instruments->adoptVerifiedCard($this->customer, 'cst-one', 'mtd-one');
+            }
             self::fail('A stale Method version was adopted after the newer proof committed.');
         } catch (ConflictException) {
             self::assertSame($updatedAt, MethodObservation::sole()->provider_updated_at);
+            self::assertSame('DISABLED', MethodObservation::sole()->status);
             self::assertSame(0, Instrument::count());
         }
+    }
+
+    public static function adoptionEntryPoints(): array
+    {
+        return ['explicit pair' => [false], 'list adoption' => [true]];
     }
 
     public static function mismatchedOrUnusableReportPairs(): array
@@ -337,6 +355,117 @@ class PaymentsInstrumentTest extends TestCase
     public static function disableResponses(): array
     {
         return ['response received' => [false], 'response lost' => [true]];
+    }
+
+    #[DataProvider('disableResponses')]
+    public function test_method_disable_revokes_all_links_and_recovers_the_original_write(bool $loseResponse): void
+    {
+        $instruments = app(Instruments::class);
+        $first = $this->seedInstrument();
+        $second = $first->replicate(['revision']);
+        $second->forceFill(['remote_id' => 'cst-two', 'revision' => 0])->save();
+        $unrelated = $first->replicate(['revision']);
+        $unrelated->forceFill(['remote_id' => 'cst-other', 'method_id' => 'mtd-other', 'revision' => 0])->save();
+        DB::table('airwallex_payment_instrument_defaults')->insert(['customer_id' => $this->customer->id, 'instrument_id' => $first->id]);
+        $remote = $this->method();
+        $disabled = $this->method(['status' => 'DISABLED', 'updated_at' => '2026-11-11T09:01:00Z']);
+        unset($disabled['customer_id']);
+        $http = $this->transport(function (RequestInterface $request) use (&$remote, $disabled, $loseResponse, $first, $second, $unrelated): ResponseInterface {
+            $path = $request->getUri()->getPath();
+            if ($request->getMethod() === 'POST') {
+                self::assertSame('/api/v1/pa/payment_methods/mtd-one/disable', $path);
+                $operation = Operation::sole();
+                self::assertSame(['request_id' => $operation->request_id], json_decode((string) $request->getBody(), true));
+                self::assertSame('in_flight', $operation->status);
+                self::assertNotNull($first->fresh()->revoked_at);
+                self::assertNotNull($second->fresh()->revoked_at);
+                self::assertNull($unrelated->fresh()->revoked_at);
+                self::assertNull(DB::table('airwallex_payment_instrument_defaults')->value('instrument_id'));
+                if ($loseResponse) {
+                    throw new RuntimeException('Synthetic Method disable timeout');
+                }
+                $remote = $disabled;
+            } elseif (! str_contains($path, '/payment_methods/')) {
+                return FakeHttpClient::json($this->consent());
+            }
+
+            return FakeHttpClient::json($remote);
+        });
+        if (! is_callable([app(Client::class)->sdk->payments()->paymentMethods(), 'disable'])) {
+            try {
+                $instruments->disableMethod($this->customer, 'disable-method', 'mtd-one');
+                self::fail('An unsupported SDK started a Method disable.');
+            } catch (ConfigurationException $error) {
+                self::assertStringContainsString('SDK v0.3.1', $error->getMessage());
+            }
+            self::assertSame(0, Operation::count());
+            self::assertCount(0, $http->requests);
+            self::assertNull($first->fresh()->revoked_at);
+
+            return;
+        }
+        try {
+            $instruments->disableMethod($this->customer, 'disable-method', 'mtd-one');
+            self::assertFalse($loseResponse);
+        } catch (AmbiguousOperationException $error) {
+            self::assertTrue($loseResponse);
+            self::assertSame(Operation::sole()->id, $error->operationId);
+        }
+        $operation = Operation::sole();
+        if ($loseResponse) {
+            self::assertSame('ambiguous', $operation->status);
+            self::assertNotNull($operation->lock_key);
+            try {
+                $instruments->disableMethod($this->customer, 'disable-method', 'mtd-one');
+                self::fail('A still-created Method resolved a lost response.');
+            } catch (AmbiguousOperationException $error) {
+                self::assertSame($operation->id, $error->operationId);
+                self::assertNotNull($operation->fresh()->lock_key);
+            }
+            $remote = $disabled;
+            self::assertTrue(app(Recovery::class)->process('operation', $operation, 'mtd-one'));
+        }
+        $instruments->disableMethod($this->customer, 'disable-method', 'mtd-one');
+        self::assertSame('succeeded', $operation->fresh()->status);
+        self::assertSame('mtd-one', $operation->fresh()->remote_id);
+        self::assertNull($operation->fresh()->lock_key);
+        self::assertSame($operation->request_id, $operation->fresh()->request_id);
+        self::assertSame(['VERIFIED', 'VERIFIED'], [$first->fresh()->status, $second->fresh()->status]);
+        self::assertSame(['DISABLED', 'DISABLED'], [$first->fresh()->method_status, $second->fresh()->method_status]);
+        self::assertSame('CREATED', $unrelated->fresh()->method_status);
+        self::assertCount(3, Instrument::all());
+        self::assertCount(1, array_filter($http->requests, fn (RequestInterface $request) => str_ends_with($request->getUri()->getPath(), '/disable')));
+        $this->expectException(EvidenceException::class);
+        $instruments->verified($this->customer, 'cst-one');
+    }
+
+    #[DataProvider('unownedMethods')]
+    public function test_method_disable_rejects_unproven_canonical_ownership_before_claiming(array $remoteMethod): void
+    {
+        $instrument = $this->seedInstrument();
+        $http = $this->transport(fn (RequestInterface $request) => FakeHttpClient::json($this->method($remoteMethod)));
+        if (! is_callable([app(Client::class)->sdk->payments()->paymentMethods(), 'disable'])) {
+            $this->markTestSkipped('Method disable is unavailable before SDK v0.3.1.');
+        }
+        try {
+            app(Instruments::class)->disableMethod($this->customer, 'disable-foreign', 'mtd-one');
+            self::fail('A foreign Method was accepted.');
+        } catch (OwnershipException) {
+            $operation = Operation::sole();
+            self::assertSame('failed', $operation->status);
+            self::assertNull($operation->lock_key);
+            self::assertNull($instrument->fresh()->revoked_at);
+            self::assertSame(0, MethodObservation::count());
+            self::assertCount(0, array_filter($http->requests, fn (RequestInterface $request) => str_ends_with($request->getUri()->getPath(), '/disable')));
+        }
+    }
+
+    public static function unownedMethods(): array
+    {
+        return [
+            'foreign Customer' => [['customer_id' => 'cus-foreign']],
+            'detached without retained proof' => [['customer_id' => null, 'status' => 'DISABLED']],
+        ];
     }
 
     #[DataProvider('acknowledgedConsentActions')]
