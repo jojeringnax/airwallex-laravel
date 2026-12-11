@@ -116,6 +116,7 @@ class Recovery
                 str_starts_with($row->kind, 'intent.') => app(Intents::class)->recover($customer, $row, $candidate),
                 str_starts_with($row->kind, 'refund.') => app(Refunds::class)->recover($customer, $row, $candidate),
                 str_starts_with($row->kind, 'consent.') => app(Instruments::class)->recover($row, $candidate),
+                $row->kind === Instruments::DISABLE_METHOD => app(Instruments::class)->recoverMethodDisable($row, $candidate),
                 str_starts_with($row->kind, 'customer.') => app(Customers::class)->recover($row, $candidate),
                 default => throw new ConflictException('Unsupported Payments recovery operation.'),
             };
