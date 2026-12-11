@@ -254,9 +254,11 @@ class Instruments
             throw new EvidenceException('An exact Payment Method identifier is required.');
         }
         $methods = app(Client::class)->sdk->payments()->paymentMethods();
-        if (! (new ReflectionClass($methods))->hasMethod('disable')) {
+        $resource = new ReflectionClass($methods);
+        if (! $resource->hasMethod('disable')) {
             throw new ConfigurationException('Payment Method disable requires Airwallex SDK v0.3.1 or later.');
         }
+        $disable = $resource->getMethod('disable')->getClosure($methods);
         $operation = $this->operations->prepare($customer, $key, self::DISABLE_METHOD, [], $methodId);
         if ($operation->status !== 'prepared') {
             $this->recoverMethodDisable($operation, $methodId);
@@ -274,7 +276,7 @@ class Instruments
 
         $this->operations->execute(
             $operation,
-            fn () => $method['status'] === 'DISABLED' ? $method : $methods->disable($methodId, ['request_id' => $operation->request_id]),
+            fn () => $method['status'] === 'DISABLED' ? $method : $disable($methodId, ['request_id' => $operation->request_id]),
             fn () => $this->confirmMethodDisable($customer, $methodId),
             beforeClaim: function () use ($customer, $methodId, $method): void {
                 $this->assertCurrentMethod($customer, $methodId, $method);
@@ -537,8 +539,8 @@ class Instruments
 
         return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization, $initialIntent, $initialPaymentId): Instrument {
             $this->lockCustomer($customer, enabled: $expectedMethodId !== null || $initialIntent !== null);
-            if ($methodId !== null && $method !== null) {
-                $this->assertCurrentMethod($customer, $methodId, $method);
+            if ($method !== null) {
+                $this->assertCurrentMethod($customer, $method['id'], $method);
             }
             if ($initialIntent !== null) {
                 $query = Intent::query()->whereKey($initialIntent->id);
