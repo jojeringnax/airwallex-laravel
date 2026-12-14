@@ -17,6 +17,7 @@ use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Models\WebhookReceipt;
 use Jojeringnax\AirwallexLaravel\Payments\Client;
 use Jojeringnax\AirwallexLaravel\Payments\Context;
+use Jojeringnax\AirwallexLaravel\Payments\Instruments;
 use Jojeringnax\AirwallexLaravel\Payments\Intents;
 use Jojeringnax\AirwallexLaravel\Payments\Jobs\ProcessReceipt;
 use Jojeringnax\AirwallexLaravel\Payments\Models\Customer;
@@ -388,13 +389,19 @@ class PaymentsWebhookTest extends TestCase
         self::assertNotNull(Observation::findOrFail($delivered[0])->getAttribute('dispatched_at'));
     }
 
-    public function test_known_method_notification_clears_default_without_inventing_consent_or_billing_source_state(): void
+    #[DataProvider('methodNotificationTargets')]
+    public function test_known_method_notification_clears_default_and_recovers_an_attempted_disable(bool $attempted): void
     {
         MethodObservation::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id, 'remote_id' => 'mtd-one', 'status' => 'CREATED', 'method_type' => 'card', 'provider_updated_at' => '2026-11-11T08:00:00Z']);
         $instrument = Instrument::create([...app(Context::class)->attributes(), 'customer_id' => $this->customer->id, 'remote_id' => 'cst-one', 'method_id' => 'mtd-one', 'status' => 'VERIFIED', 'method_status' => 'CREATED', 'method_type' => 'card', 'snapshot' => []]);
         DB::table('airwallex_payment_instrument_defaults')->insert(['customer_id' => $this->customer->id, 'instrument_id' => $instrument->id]);
+        $operation = null;
+        if ($attempted) {
+            $operation = app(Operations::class)->prepare($this->customer, 'disable-method', Instruments::DISABLE_METHOD, [], 'mtd-one');
+            $operation->update(['status' => 'ambiguous']);
+        }
         $card = ['fingerprint' => 'synthetic-fingerprint', 'issuer_country_code' => 'AU', 'card_type' => 'CREDIT'];
-        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'mtd-one', 'customer_id' => 'cus-one', 'status' => 'DISABLED', 'type' => 'card', 'updated_at' => '2026-11-11T09:00:01Z', 'card' => $card]));
+        $http = $this->transport(fn () => FakeHttpClient::json(['id' => 'mtd-one', 'status' => 'DISABLED', 'type' => 'card', 'updated_at' => '2026-11-11T09:00:01Z', 'card' => $card]));
         $receipt = $this->postDelivery($this->body('method-disabled', ['name' => 'payment_method.disabled', 'data' => ['object' => ['id' => 'mtd-one']]]));
         $this->work('payment-receipts');
         self::assertSame('processed', $receipt->fresh()->status);
@@ -404,6 +411,16 @@ class PaymentsWebhookTest extends TestCase
         self::assertNull(DB::table('airwallex_payment_instrument_defaults')->value('instrument_id'));
         self::assertSame('/api/v1/pa/payment_methods/mtd-one', $http->requests[1]->getUri()->getPath());
         self::assertCount(2, $http->requests);
+        if ($operation !== null) {
+            self::assertSame('succeeded', $operation->fresh()->status);
+            self::assertSame('mtd-one', $operation->fresh()->remote_id);
+            self::assertNull($operation->fresh()->lock_key);
+        }
+    }
+
+    public static function methodNotificationTargets(): array
+    {
+        return ['known Method' => [false], 'attempted disable' => [true]];
     }
 
     public function test_unknown_creation_requires_an_attempted_record_and_canonical_original_request_without_write_replay(): void

@@ -5,7 +5,10 @@ declare(strict_types=1);
 namespace Jojeringnax\AirwallexLaravel\Payments;
 
 use Illuminate\Support\Collection;
+use Jojeringnax\Airwallex\Exception\ApiException;
+use Jojeringnax\Airwallex\Exception\ValidationException;
 use Jojeringnax\AirwallexLaravel\Exception\AmbiguousOperationException;
+use Jojeringnax\AirwallexLaravel\Exception\ConfigurationException;
 use Jojeringnax\AirwallexLaravel\Exception\ConflictException;
 use Jojeringnax\AirwallexLaravel\Exception\EvidenceException;
 use Jojeringnax\AirwallexLaravel\Exception\OwnershipException;
@@ -23,11 +26,15 @@ use Jojeringnax\AirwallexLaravel\Support\CanonicalJson;
 use Jojeringnax\AirwallexLaravel\Support\Database;
 use Jojeringnax\AirwallexLaravel\Support\SdkResponseShape;
 use Jojeringnax\AirwallexLaravel\Timestamp;
+use ReflectionClass;
 use Throwable;
 
 class Instruments
 {
     private const MARKER = '_laravel_setup_key';
+
+    /** @internal Durable command kind for Method disable recovery. */
+    public const DISABLE_METHOD = 'method.disable';
 
     public function __construct(private readonly Context $context, private readonly Customers $customers, private readonly Operations $operations) {}
 
@@ -113,13 +120,14 @@ class Instruments
         if (! MethodObservation::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $methodId])->exists()) {
             throw new OwnershipException('Payment Method has no known account-owned association.');
         }
-        $method = $this->method($customer, $methodId);
+        $this->projectMethod($customer, $methodId, $this->method($customer, $methodId));
+    }
+
+    private function projectMethod(Customer $customer, string $methodId, array $method): void
+    {
         Database::connection()->transaction(function () use ($customer, $methodId, $method): void {
             $this->lockCustomer($customer);
-            $proof = MethodObservation::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $methodId])->firstOrFail();
-            if ($proof->provider_updated_at !== $method['updated_at'] || $proof->status !== $method['status']) {
-                throw new ConflictException('Payment Method changed during canonical notification processing.');
-            }
+            $this->assertCurrentMethod($customer, $methodId, $method);
             $instruments = Instrument::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'method_id' => $methodId])->get();
             foreach ($instruments as $instrument) {
                 $snapshot = $instrument->getAttribute('snapshot');
@@ -235,6 +243,98 @@ class Instruments
     public function disable(Customer $customer, string $key, string $consentId): Instrument
     {
         return $this->mutate($customer, $key, 'disable', $consentId, [])->instrument;
+    }
+
+    /** Revoke the local instruments sharing an owned Method, then confirm its provider disable. */
+    public function disableMethod(Customer $customer, string $key, string $methodId): void
+    {
+        Database::assertOutsideTransaction();
+        $customer = $this->customer($customer);
+        if (Proof::identifier($methodId) === null) {
+            throw new EvidenceException('An exact Payment Method identifier is required.');
+        }
+        $methods = app(Client::class)->sdk->payments()->paymentMethods();
+        $resource = new ReflectionClass($methods);
+        if (! $resource->hasMethod('disable')) {
+            throw new ConfigurationException('Payment Method disable requires Airwallex SDK v0.3.1 or later.');
+        }
+        $disable = $resource->getMethod('disable')->getClosure($methods);
+        $operation = $this->operations->prepare($customer, $key, self::DISABLE_METHOD, [], $methodId);
+        if ($operation->status !== 'prepared') {
+            $this->recoverMethodDisable($operation, $methodId);
+
+            return;
+        }
+        try {
+            $method = $this->method($customer, $methodId);
+        } catch (OwnershipException|ApiException|ValidationException $error) {
+            if (! $error instanceof ApiException || $error->httpStatus() === 404) {
+                $this->operations->rejectPrepared($operation);
+            }
+            throw $error;
+        }
+
+        $this->operations->execute(
+            $operation,
+            fn () => $method['status'] === 'DISABLED' ? $method : $disable($methodId, ['request_id' => $operation->request_id]),
+            fn () => $this->confirmMethodDisable($customer, $methodId),
+            beforeClaim: function () use ($customer, $methodId, $method): void {
+                $this->assertCurrentMethod($customer, $methodId, $method);
+                $instruments = Instrument::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'method_id' => $methodId])->get();
+                foreach ($instruments as $instrument) {
+                    if ($instrument->revoked_at === null) {
+                        $instrument->forceFill(['revoked_at' => now()->utc()->format('Y-m-d H:i:s.u'), 'revision' => $instrument->revision + 1])->save();
+                        app(Observations::class)->record($instrument, ['remote_id' => $instrument->remote_id, 'status' => $instrument->status,
+                            'method_status' => $instrument->method_status, 'payment_method_id' => $instrument->method_id, 'revoked_at' => $instrument->revoked_at]);
+                    }
+                    Database::connection()->table('airwallex_payment_instrument_defaults')->where('customer_id', $customer->id)->where('instrument_id', $instrument->id)->update(['instrument_id' => null]);
+                }
+            },
+        );
+    }
+
+    /** @internal Recover the exact attempted Method disable through a canonical read. */
+    public function recoverMethodDisable(Operation $operation, ?string $candidate = null): void
+    {
+        $this->context->assertModel($operation);
+        if ($operation->kind !== self::DISABLE_METHOD || ! in_array($operation->status, ['in_flight', 'ambiguous', 'succeeded'], true)) {
+            throw new ConflictException('Only an attempted Method disable can be recovered through reads.');
+        }
+        $methodId = $operation->target_id;
+        if ($methodId === null || ($candidate !== null && $candidate !== $methodId)
+            || ($operation->remote_id !== null && $operation->remote_id !== $methodId)) {
+            throw new AmbiguousOperationException($operation->id);
+        }
+        try {
+            $customer = $this->customer(Customer::query()->findOrFail($operation->customer_id));
+            $this->confirmMethodDisable($customer, $methodId);
+            Database::connection()->transaction(function () use ($customer, $operation, $methodId): void {
+                $this->lockCustomer($customer);
+                $query = Operation::query()->whereKey($operation->id);
+                $query->lockForUpdate();
+                $current = $query->firstOrFail();
+                if ($current->customer_id !== $customer->id || $current->kind !== self::DISABLE_METHOD || $current->target_id !== $methodId
+                    || ! in_array($current->status, ['in_flight', 'ambiguous', 'succeeded'], true)
+                    || ($current->remote_id !== null && $current->remote_id !== $methodId)) {
+                    throw new ConflictException('Method disable changed during canonical recovery.', $operation->id);
+                }
+                if ($current->remote_id === null) {
+                    $current->forceFill(['remote_id' => $methodId])->save();
+                }
+                $this->operations->succeed($current);
+            });
+        } catch (Throwable $error) {
+            throw new AmbiguousOperationException($operation->id, $error);
+        }
+    }
+
+    private function confirmMethodDisable(Customer $customer, string $methodId): void
+    {
+        $method = $this->method($customer, $methodId);
+        if ($method['status'] !== 'DISABLED') {
+            throw new EvidenceException('Payment Method disable lacks canonical terminal evidence.');
+        }
+        $this->projectMethod($customer, $methodId, $method);
     }
 
     public function setDefault(Customer $customer, ?Instrument $instrument): void
@@ -439,6 +539,9 @@ class Instruments
 
         return Database::connection()->transaction(function () use ($customer, $remote, $id, $methodId, $method, $before, $operation, $expectedMethodId, $requireMerchantAuthorization, $initialIntent, $initialPaymentId): Instrument {
             $this->lockCustomer($customer, enabled: $expectedMethodId !== null || $initialIntent !== null);
+            if ($method !== null) {
+                $this->assertCurrentMethod($customer, $method['id'], $method);
+            }
             if ($initialIntent !== null) {
                 $query = Intent::query()->whereKey($initialIntent->id);
                 $query->lockForUpdate();
@@ -487,6 +590,11 @@ class Instruments
                 'snapshot' => ['consent' => $consentSnapshot,
                     'method' => $method === null ? null : $this->methodSnapshot($method)],
                 'revision' => ($current->revision ?? 0) + 1, 'synced_at' => now()->utc()]);
+            if ($methodId !== null && $instrument->revoked_at === null && Operation::query()->where([
+                ...$this->context->attributes(), 'lock_key' => 'customer/'.$customer->id, 'kind' => self::DISABLE_METHOD, 'target_id' => $methodId,
+            ])->whereIn('status', ['in_flight', 'ambiguous'])->exists()) {
+                $instrument->revoked_at = now()->utc()->format('Y-m-d H:i:s.u');
+            }
             if ($requireMerchantAuthorization) {
                 $this->assertMerchantUsable($instrument, $method['updated_at'] ?? null);
             } elseif ($expectedMethodId !== null || $initialIntent !== null) {
@@ -510,12 +618,20 @@ class Instruments
         ];
     }
 
+    private function assertCurrentMethod(Customer $customer, string $methodId, array $method): void
+    {
+        $proof = MethodObservation::query()->where([...$this->context->attributes(), 'customer_id' => $customer->id, 'remote_id' => $methodId])->firstOrFail();
+        if ($proof->provider_updated_at !== $method['updated_at'] || $proof->status !== $method['status'] || $proof->method_type !== $method['type']) {
+            throw new ConflictException('Payment Method changed while its canonical observation was in flight.');
+        }
+    }
+
     private function method(Customer $customer, string $id): array
     {
         $method = SdkResponseShape::normalize(app(Client::class)->sdk->payments()->paymentMethods()->retrieve($id));
         Proof::identity($method, $id, $this->context);
-        if (($method['customer_id'] ?? null) !== $customer->remote_id || ! is_string($method['status'] ?? null) || ! is_string($method['type'] ?? null)) {
-            throw new OwnershipException('Payment Method does not belong to the mapped customer.');
+        if (! is_string($method['status'] ?? null) || ! is_string($method['type'] ?? null)) {
+            throw new EvidenceException('Canonical Payment Method status or type is unavailable.');
         }
         if (! is_string($method['updated_at'] ?? null)) {
             throw new EvidenceException('Canonical Payment Method version is unavailable.');
@@ -526,12 +642,19 @@ class Instruments
         Database::connection()->transaction(function () use ($customer, $id, $method): void {
             $this->lockCustomer($customer);
             $proof = MethodObservation::query()->where([...$this->context->attributes(), 'remote_id' => $id])->first();
+            $remoteCustomerId = $method['customer_id'] ?? null;
+            // Airwallex can detach a disabled Method. Its exact earlier canonical association is required.
+            if ($remoteCustomerId !== $customer->remote_id && ($remoteCustomerId !== null || $method['status'] !== 'DISABLED'
+                || $proof === null || $proof->customer_id !== $customer->id || $proof->method_type !== $method['type'])) {
+                throw new OwnershipException('Payment Method does not belong to the mapped customer.');
+            }
             if ($proof !== null) {
                 if ($proof->customer_id !== $customer->id) {
                     throw new OwnershipException('Payment Method is already associated with another customer.');
                 }
                 $order = Timestamp::compare($method['updated_at'], $proof->provider_updated_at);
-                if ($order < 0 || ($order === 0 && ($proof->status !== $method['status'] || $proof->method_type !== $method['type']))) {
+                if ($order < 0 || ($proof->status === 'DISABLED' && ($method['status'] !== 'DISABLED' || $proof->method_type !== $method['type']))
+                    || ($order === 0 && ($proof->status !== $method['status'] || $proof->method_type !== $method['type']))) {
                     throw new EvidenceException('Payment Method version is stale or contradicts retained eligibility proof.');
                 }
             }
