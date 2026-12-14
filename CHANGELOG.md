@@ -2,7 +2,8 @@
 
 ## 0.6.4
 
-- Accept a full capture that Airwallex reports at an unchanged Intent timestamp before its PaymentAttempt is paid. The same latest PaymentAttempt can now advance from `RECEIVED` to `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` or `PAID` while a `REQUIRES_PAYMENT_METHOD` Intent with explicit zero capture advances to `SUCCEEDED` with the full Intent amount captured. Later observations at that timestamp can advance the Attempt along that order, never back. Canonical recovery still rejects a different Attempt, a partial capture, a failed Attempt, older Attempt evidence and a later pending observation at that timestamp.
+- Recover a full capture at an unchanged PaymentIntent timestamp even if the latest PaymentAttempt has yet to reach `PAID`. The same Attempt must advance from `RECEIVED` to `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` or `PAID` without an older timestamp. The Intent must advance from `REQUIRES_PAYMENT_METHOD` with explicit zero capture to `SUCCEEDED` with the full amount captured. [Capture evidence](docs/payments.md)
+- Add [`Instruments::disableMethod()`](docs/instruments.md#disable-a-saved-method) for an owned Payment Method with SDK v0.3.1 or later. The command revokes all local instruments sharing that Method and clears any affected default before dispatch. Recovery checks the original Method without repeating the write.
 
 Follow the [upgrade from v0.6.3](UPGRADING.md#upgrading-from-063). The package schema, configuration and API/webhook version remain unchanged.
 
