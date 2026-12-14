@@ -1,5 +1,15 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.3
+
+Update the Laravel package in the application lock:
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.4"
+```
+
+The SDK requirement is unchanged. Keep SDK v0.3.3 or later on the v0.3 line for early token refresh. Run `composer audit --locked` on the application lock. Deploy the updated lock and restart long-running queue workers. The package schema and configuration are unchanged. The next recovery sweep (`airwallex:payments-recover --sweep`) re-reads an Intent whose recovery stopped with `Equal-version Payments observations contain contradictory financial evidence.` after a full capture.
+
 ## Upgrading from 0.6.2
 
 Update the Laravel package in the application lock:
