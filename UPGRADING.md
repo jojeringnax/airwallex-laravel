@@ -2,13 +2,18 @@
 
 ## Upgrading from 0.6.3
 
-Update the Laravel package in the application lock:
+Update the Laravel package in the application lock and audit the result.
 
 ```sh
-composer require "jojeringnax/airwallex-laravel:^0.6.4"
+composer require "jojeringnax/airwallex-laravel:^0.6.4" --with-all-dependencies
+composer audit --locked
 ```
 
-The SDK requirement is unchanged. Keep SDK v0.3.3 or later on the v0.3 line for early token refresh. Run `composer audit --locked` on the application lock. Deploy the updated lock and restart long-running queue workers. The package schema and configuration are unchanged. The next recovery sweep (`airwallex:payments-recover --sweep`) re-reads an Intent whose recovery stopped with `Equal-version Payments observations contain contradictory financial evidence.` after a full capture.
+The package still accepts SDK `^0.3.0`. The new [Payment Method disable command](docs/instruments.md#disable-a-saved-method) requires SDK v0.3.1 or later. Use v0.3.3 or later on that line for early token refresh. Authorize the effect on all linked Consents before disabling a shared Method. To revoke just one Consent, keep using `Instruments::disable()`.
+
+Deploy the updated lock and restart long-running queue workers. The schema and configuration are unchanged.
+
+If a full capture stalled with `Equal-version Payments observations contain contradictory financial evidence.`, scheduled sweeps retry when they reach that pending Intent. For immediate recovery, run `php artisan airwallex:payments-recover --family=intent --id=LOCAL_INTENT_ID` with the local Intent ID. This reads the original payment without issuing another capture.
 
 ## Upgrading from 0.6.2
 
