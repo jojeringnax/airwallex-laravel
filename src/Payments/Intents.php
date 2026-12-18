@@ -26,6 +26,8 @@ use Throwable;
 
 class Intents
 {
+    private const UNSUCCESSFUL_ATTEMPT_STATUSES = ['FAILED', 'EXPIRED', 'CANCELLED'];
+
     private const CAPTURE_ATTEMPT_ORDER = ['AUTHORIZED' => 0, 'CAPTURE_REQUESTED' => 1, 'SETTLED' => 2, 'PAID' => 3];
 
     public function __construct(private readonly Context $context, private readonly Customers $customers, private readonly Operations $operations, private readonly Observations $observations) {}
@@ -371,7 +373,7 @@ class Intents
         if ($action === 'confirm') {
             try {
                 $attempt = $this->readAttempt($canonical);
-                if ($attempt !== null && ! in_array($attempt->status, ['FAILED', 'EXPIRED', 'CANCELLED'], true)) {
+                if ($attempt !== null && ! in_array($attempt->status, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true)) {
                     throw new ConflictException('An earlier attempt has no confirmed unsuccessful outcome.', $operation->id);
                 }
             } catch (Throwable $exception) {
@@ -463,7 +465,7 @@ class Intents
         $compatible = match ($remote['status'] ?? null) {
             'REQUIRES_CAPTURE' => $attempt->status === 'AUTHORIZED',
             'REQUIRES_CUSTOMER_ACTION' => $attempt->status === 'AUTHENTICATION_REDIRECTED',
-            'REQUIRES_PAYMENT_METHOD' => in_array($attempt->status, ['FAILED', 'EXPIRED', 'CANCELLED'], true),
+            'REQUIRES_PAYMENT_METHOD' => in_array($attempt->status, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true),
             'SUCCEEDED' => in_array($attempt->status, ['CAPTURE_REQUESTED', 'SETTLED', 'PAID'], true)
                 && $attempt->capturedAmount !== null && Amount::units($attempt->capturedAmount, $intent->currency) !== '0'
                 && Amount::canonical($remote['captured_amount'] ?? null, $intent->currency) === $attempt->capturedAmount,
@@ -594,7 +596,7 @@ class Intents
             'intent.capture' => $result->captured_amount !== null
                 && Amount::compare(Amount::units($result->captured_amount, $result->currency), Amount::add(Amount::units($operation->intent['before_captured'] ?? '0', $result->currency), Amount::units($operation->intent['body']['amount'], $result->currency))) >= 0,
             'intent.cancel' => $result->status === 'CANCELLED',
-            'intent.confirm' => $result->status !== 'REQUIRES_PAYMENT_METHOD' || in_array($attempt?->status, ['FAILED', 'EXPIRED', 'CANCELLED'], true),
+            'intent.confirm' => $result->status !== 'REQUIRES_PAYMENT_METHOD' || in_array($attempt?->status, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true),
             default => true,
         };
         if (! $fulfilled) {
@@ -682,14 +684,14 @@ class Intents
             $attemptOrder = $previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)
                 && is_string($attemptUpdatedAt) && is_string($previousUpdate)
                 ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
-            // A canonical read can advance a received attempt to a full capture in the same timestamp tick. The Intent can
-            // report that capture while its attempt is still authorized, capture requested or settled, before it is paid.
-            $sameVersionCapture = $versionOrder === 0
-                && $attemptId !== null && $attemptId === $previousAttemptId
-                && $previousStatus === 'RECEIVED' && $attemptStatus !== null && isset(self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
+            $sameVersionReceived = $versionOrder === 0
+                && $attemptId !== null && $attemptId === $previousAttemptId && $previousStatus === 'RECEIVED'
                 && is_string($attemptUpdatedAt) && is_string($previousUpdate) && $attemptOrder >= 0
-                && $current->status === 'REQUIRES_PAYMENT_METHOD' && $remote['status'] === 'SUCCEEDED'
-                && $current->captured_amount !== null && Amount::units($current->captured_amount, $current->currency) === '0'
+                && $current->status === 'REQUIRES_PAYMENT_METHOD'
+                && $current->captured_amount !== null && Amount::units($current->captured_amount, $current->currency) === '0';
+            // Only a full capture can change the financial evidence at the same Intent version.
+            $sameVersionCapture = $sameVersionReceived && $attemptStatus !== null && isset(self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
+                && $remote['status'] === 'SUCCEEDED'
                 && $captured === Amount::canonical($current->amount, $current->currency);
             if ($versionOrder === 0 && ! $sameVersionCapture
                 && ($current->status !== $remote['status'] || $current->captured_amount !== $captured
@@ -698,6 +700,7 @@ class Intents
             }
             if ($previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)) {
                 $attemptAdvanced = $sameVersionCapture
+                    || ($sameVersionReceived && $attemptOrder === 0 && in_array($attemptStatus, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true))
                     || ($attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
                         && self::CAPTURE_ATTEMPT_ORDER[$attemptStatus] > self::CAPTURE_ATTEMPT_ORDER[$previousStatus]);
                 if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0 && ! $attemptAdvanced) {
