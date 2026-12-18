@@ -733,6 +733,60 @@ class PaymentsIntentTest extends TestCase
         self::assertTrue($this->payments->continueIntent($intent)->paid());
     }
 
+    #[DataProvider('sameVersionUnsuccessfulAttempts')]
+    public function test_same_version_unsuccessful_attempt_requires_unchanged_unpaid_evidence(
+        string $status,
+        bool $accepted,
+        array $retained = [],
+        array $observed = [],
+    ): void {
+        $this->afterWrite = function (Operation $operation, array &$state) use ($retained): void {
+            $state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'RECEIVED', 'updated_at' => $state['updated_at']];
+            $state = array_replace_recursive($state, $retained);
+        };
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->state['latest_payment_attempt']['status'] = $status;
+        $this->state = array_replace_recursive($this->state, $observed);
+
+        if ($accepted) {
+            $this->payments->reconcileIntent($intent);
+            $result = $this->payments->reconcileIntent($intent);
+            self::assertFalse($result->paid());
+            self::assertSame('REQUIRES_PAYMENT_METHOD', $result->status);
+            self::assertSame('0.00', $result->captured_amount);
+            self::assertSame($status, $result->snapshot['latest_payment_attempt']['status']);
+            $this->state['latest_payment_attempt']['status'] = 'RECEIVED';
+        }
+
+        try {
+            $this->payments->reconcileIntent($intent);
+            self::fail('Contradictory Attempt evidence replaced the retained state.');
+        } catch (EvidenceException) {
+            self::assertSame($accepted ? $status : $intent->snapshot['latest_payment_attempt']['status'], $intent->fresh()->snapshot['latest_payment_attempt']['status']);
+        }
+        self::assertCount($accepted ? 2 : 1, Observation::all());
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function sameVersionUnsuccessfulAttempts(): array
+    {
+        return [
+            'refused' => ['FAILED', true],
+            'cancelled' => ['CANCELLED', true],
+            'expired' => ['EXPIRED', true],
+            'another attempt' => ['FAILED', false, [], ['latest_payment_attempt' => ['id' => 'other']]],
+            'older attempt' => ['FAILED', false, [], ['latest_payment_attempt' => ['updated_at' => '2026-11-11T11:59:59Z']]],
+            'missing attempt time' => ['FAILED', false, [], ['latest_payment_attempt' => ['updated_at' => null]]],
+            'changed terminal status' => ['EXPIRED', false, ['latest_payment_attempt' => ['status' => 'FAILED']]],
+            'unknown status' => ['UNKNOWN', false],
+            'missing capture' => ['FAILED', false, ['captured_amount' => null]],
+            'positive capture' => ['FAILED', false, ['captured_amount' => '1.00']],
+            'another Intent status' => ['FAILED', false, ['status' => 'PENDING']],
+            'changed Intent status' => ['FAILED', false, [], ['status' => 'CANCELLED']],
+            'changed capture' => ['FAILED', false, [], ['captured_amount' => '1.00']],
+        ];
+    }
+
     #[DataProvider('sameVersionCaptureEvidence')]
     public function test_same_version_capture_requires_full_payment_on_the_original_received_attempt(
         string $attemptId,
