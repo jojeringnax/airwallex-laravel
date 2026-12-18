@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.6.5
+
+Recover a refused payment when Airwallex reports the same Attempt as `RECEIVED` and then `FAILED` at unchanged Intent and Attempt timestamps. The [same rule](docs/payments.md#payment-attempts-and-saved-card-authentication) covers `CANCELLED` and `EXPIRED`. The Intent stays unpaid and the application can observe the outcome without retrying the charge. [#198](https://github.com/jojeringnax/airwallex-laravel/issues/198)
+
+Follow the [upgrade from v0.6.4](UPGRADING.md#upgrading-from-064). The schema, configuration and API version remain unchanged.
+
 ## 0.6.4
 
 - Recover a full capture at an unchanged PaymentIntent timestamp even if the latest PaymentAttempt has yet to reach `PAID`. The same Attempt must advance from `RECEIVED` to `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` or `PAID` without an older timestamp. The Intent must advance from `REQUIRES_PAYMENT_METHOD` with explicit zero capture to `SUCCEEDED` with the full amount captured. [Capture evidence](docs/payments.md)

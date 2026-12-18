@@ -1,5 +1,16 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.4
+
+Update the application lock, review the dependency changes and restart long-running queue workers after deployment. No migration or configuration change is required.
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.5" --with-all-dependencies
+composer audit --locked
+```
+
+If a [refused Attempt](docs/payments.md#payment-attempts-and-saved-card-authentication) stalled with `Payments attempt status contradicts the retained version.`, the next scheduled Payments sweep can recover it. To refresh it immediately, run `php artisan airwallex:payments-recover --family=intent --id=LOCAL_INTENT_ID` with the original local Intent ID. Keep [receipt and event workers](docs/payments-webhooks.md) running to process pending deliveries. Recovery reads the original payment without issuing a new charge.
+
 ## Upgrading from 0.6.3
 
 Update the Laravel package in the application lock and audit the result.
