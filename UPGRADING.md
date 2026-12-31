@@ -1,5 +1,16 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.5
+
+Update the application lock and restart long-running queue workers after deployment. No migration, configuration change or SDK upgrade is required for this fix.
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.6" --with-all-dependencies
+composer audit --locked
+```
+
+If a [same-second cancellation](docs/payments.md#cancellation-at-an-unchanged-intent-timestamp) blocked recovery, let the scheduled [Payments sweep](docs/payments-webhooks.md) run with the receipt and event workers active. To refresh one Intent immediately, run `php artisan airwallex:payments-recover --family=intent --id=LOCAL_INTENT_ID`. If a package cancellation command is still unresolved, use `--family=operation --id=LOCAL_OPERATION_ID` for that original operation. Recovery reads the provider state without resubmitting the cancellation.
+
 ## Upgrading from 0.6.4
 
 Update the application lock, review the dependency changes and restart long-running queue workers after deployment. No migration or configuration change is required.
