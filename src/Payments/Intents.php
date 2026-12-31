@@ -681,6 +681,7 @@ class Intents
             $attemptUpdatedAt = $remote['latest_payment_attempt']['updated_at'] ?? null;
             $previousStatus = Proof::identifier($current->snapshot['latest_payment_attempt']['status'] ?? null);
             $previousUpdate = $current->snapshot['latest_payment_attempt']['updated_at'] ?? null;
+            $attemptStatusChanged = $attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus;
             $attemptOrder = $previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)
                 && is_string($attemptUpdatedAt) && is_string($previousUpdate)
                 ? Timestamp::compare($attemptUpdatedAt, $previousUpdate) : $versionOrder;
@@ -695,19 +696,20 @@ class Intents
             // Cancellation can close the Intent in the same second without changing a refused Attempt.
             $sameVersionCancellation = $sameVersionUncaptured && $remote['status'] === 'CANCELLED'
                 && $captured === $current->captured_amount
-                && $this->supportsCancellation($current->status, $previousStatus, $attemptStatus);
+                && $this->supportsSameVersionCancellation($current->status, $previousStatus, $attemptStatus);
             if ($versionOrder === 0 && ! $sameVersionCapture && ! $sameVersionCancellation
                 && ($current->status !== $remote['status'] || $current->captured_amount !== $captured
+                    || ($current->status === 'CANCELLED' && $attemptStatusChanged)
                     || ($previousAttemptId !== null && $attemptId !== null && $previousAttemptId !== $attemptId))) {
                 throw new EvidenceException('Equal-version Payments observations contain contradictory financial evidence.');
             }
             if ($previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)) {
                 $attemptAdvanced = $sameVersionCapture
-                    || ($sameVersionCancellation && $attemptStatus !== $previousStatus)
+                    || ($sameVersionCancellation && $attemptStatusChanged)
                     || ($sameVersionReceived && $attemptOrder === 0 && in_array($attemptStatus, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true))
                     || ($attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
                         && self::CAPTURE_ATTEMPT_ORDER[$attemptStatus] > self::CAPTURE_ATTEMPT_ORDER[$previousStatus]);
-                if ($attemptStatus !== null && $previousStatus !== null && $attemptStatus !== $previousStatus && $attemptOrder <= 0 && ! $attemptAdvanced) {
+                if ($attemptStatusChanged && $attemptOrder <= 0 && ! $attemptAdvanced) {
                     throw new EvidenceException('Payments attempt status contradicts the retained version.');
                 }
                 if ($attemptAdvanced && ! is_string($attemptUpdatedAt)) {
@@ -752,7 +754,7 @@ class Intents
         });
     }
 
-    private function supportsCancellation(string $intentStatus, ?string $previousStatus, ?string $attemptStatus): bool
+    private function supportsSameVersionCancellation(string $intentStatus, ?string $previousStatus, ?string $attemptStatus): bool
     {
         if ($intentStatus === 'REQUIRES_PAYMENT_METHOD' && in_array($previousStatus, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true)) {
             return $attemptStatus === $previousStatus;
@@ -762,6 +764,7 @@ class Intents
             'REQUIRES_PAYMENT_METHOD' => $previousStatus === 'RECEIVED',
             'REQUIRES_CUSTOMER_ACTION' => $previousStatus === 'AUTHENTICATION_REDIRECTED',
             'REQUIRES_CAPTURE' => $previousStatus === 'AUTHORIZED',
+            'CANCELLED' => in_array($previousStatus, ['RECEIVED', 'AUTHENTICATION_REDIRECTED', 'AUTHORIZED'], true),
             default => false,
         };
     }
