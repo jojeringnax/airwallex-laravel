@@ -787,6 +787,92 @@ class PaymentsIntentTest extends TestCase
         ];
     }
 
+    #[DataProvider('sameVersionCancellations')]
+    public function test_same_version_cancellation_requires_zero_capture_and_consistent_attempt_evidence(
+        bool $accepted,
+        array $retained = [],
+        array $observed = [],
+    ): void {
+        $this->afterWrite = function (Operation $operation, array &$state) use ($retained): void {
+            $state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'FAILED', 'updated_at' => $state['updated_at']];
+            $state = array_replace_recursive($state, $retained);
+        };
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $open = $this->state;
+        $this->state = array_replace_recursive($open, ['status' => 'CANCELLED'], $observed);
+
+        if ($accepted) {
+            $intent = $this->payments->reconcileIntent($intent);
+            self::assertSame('CANCELLED', $intent->status);
+            self::assertFalse($intent->paid());
+            self::assertSame('0.00', $intent->captured_amount);
+            self::assertSame($this->state['latest_payment_attempt'], $intent->snapshot['latest_payment_attempt']);
+            $this->attempts['attempt-original'] = [...$this->state['latest_payment_attempt'], 'payment_intent_id' => $intent->remote_id];
+            self::assertSame($intent->snapshot['latest_payment_attempt']['status'], $this->payments->paymentAttempt($intent)?->status);
+            self::assertSame('CANCELLED', $this->payments->intentBootstrap($intent)->intent->status);
+            $intent->refresh();
+            $this->state = $open;
+        }
+
+        try {
+            $this->payments->reconcileIntent($intent);
+            self::fail('Contradictory cancellation evidence replaced the retained state.');
+        } catch (EvidenceException) {
+            self::assertSame($intent->snapshot, $intent->fresh()->snapshot);
+            self::assertSame($intent->revision, $intent->fresh()->revision);
+        }
+        self::assertCount($accepted ? 2 : 1, Observation::all());
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function sameVersionCancellations(): array
+    {
+        $challenge = ['status' => 'REQUIRES_CUSTOMER_ACTION', 'latest_payment_attempt' => ['status' => 'AUTHENTICATION_REDIRECTED']];
+        $authorization = ['status' => 'REQUIRES_CAPTURE', 'latest_payment_attempt' => ['status' => 'AUTHORIZED']];
+
+        return [
+            'refused attempt' => [true, [], ['captured_amount' => '0']],
+            'received attempt cancelled' => [true, ['latest_payment_attempt' => ['status' => 'RECEIVED']], ['latest_payment_attempt' => ['status' => 'CANCELLED']]],
+            'newer attempt time' => [true, [], ['latest_payment_attempt' => ['updated_at' => '2026-11-11T12:00:01Z']]],
+            'awaiting authentication' => [true, $challenge],
+            'authorization cancelled' => [true, $authorization, ['latest_payment_attempt' => ['status' => 'CANCELLED']]],
+            'missing zero on both reads' => [false, ['captured_amount' => null]],
+            'positive on both reads' => [false, ['captured_amount' => '1.00']],
+            'capture increased' => [false, [], ['captured_amount' => '1.00']],
+            'missing capture' => [false, [], ['captured_amount' => null]],
+            'missing attempt' => [false, [], ['latest_payment_attempt' => null]],
+            'no attempt on either read' => [false, ['latest_payment_attempt' => null]],
+            'different attempt' => [false, [], ['latest_payment_attempt' => ['id' => 'other']]],
+            'missing retained time' => [false, ['latest_payment_attempt' => ['updated_at' => null]], ['latest_payment_attempt' => ['updated_at' => '2026-11-11T12:00:01Z']]],
+            'missing attempt time' => [false, [], ['latest_payment_attempt' => ['updated_at' => null]]],
+            'older attempt' => [false, [], ['latest_payment_attempt' => ['updated_at' => '2026-11-11T11:59:59Z']]],
+            'missing attempt status' => [false, [], ['latest_payment_attempt' => ['status' => null]]],
+            'regression despite newer time' => [false, [], ['latest_payment_attempt' => ['status' => 'RECEIVED', 'updated_at' => '2026-11-11T12:00:01Z']]],
+            'different terminal outcome' => [false, [], ['latest_payment_attempt' => ['status' => 'EXPIRED']]],
+            'capture requested' => [false, $authorization, ['latest_payment_attempt' => ['status' => 'CAPTURE_REQUESTED']]],
+            'ineligible intent' => [false, ['status' => 'SUCCEEDED']],
+        ];
+    }
+
+    public function test_cancel_intent_confirms_a_same_version_cancellation_after_refusal_without_replay(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'FAILED', 'updated_at' => $this->state['updated_at']];
+        $this->afterWrite = function (Operation $operation, array &$state) use ($intent): void {
+            $state['status'] = 'CANCELLED';
+            $state['request_id'] = $intent->snapshot['request_id'];
+            // Repeat the preflight timestamp when the fake transport advances its clock.
+            $this->version--;
+        };
+
+        self::assertSame('CANCELLED', $this->payments->cancelIntent($intent, 'cancel')->status);
+        $operation = Operation::where('action_key', 'cancel')->firstOrFail();
+        self::assertSame('succeeded', $operation->status);
+        self::assertNull($operation->lock_key);
+        self::assertSame('CANCELLED', $this->payments->recoverIntent($operation->id)->status);
+        self::assertSame(2, $this->writes());
+    }
+
     #[DataProvider('sameVersionCaptureEvidence')]
     public function test_same_version_capture_requires_full_payment_on_the_original_received_attempt(
         string $attemptId,

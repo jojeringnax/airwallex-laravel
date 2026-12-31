@@ -553,28 +553,50 @@ class PaymentsWebhookTest extends TestCase
         self::assertSame(1, Artisan::call('airwallex:payments-recover', ['--family' => 'receipt', '--id' => $receipt->id, '--replay' => true]));
     }
 
-    public function test_sweep_recovers_a_same_version_refusal_and_delivers_it_once_across_receipts(): void
-    {
-        $this->transport();
+    #[DataProvider('sameVersionOutcomes')]
+    public function test_sweep_recovers_a_same_version_outcome_and_delivers_it_once_across_receipts(
+        string $finalIntent,
+        string $eventName,
+    ): void {
+        $http = $this->transport();
         $this->state['latest_payment_attempt'] = ['id' => 'attempt', 'status' => 'RECEIVED', 'updated_at' => $this->state['updated_at']];
         app(Intents::class)->reconcile($this->customer, $this->intent);
         $this->state['latest_payment_attempt']['status'] = 'FAILED';
-        $first = $this->postDelivery($this->body('failure', ['name' => 'payment_intent.payment_failed']));
+        $expected = [['REQUIRES_PAYMENT_METHOD', 'RECEIVED'], ['REQUIRES_PAYMENT_METHOD', 'FAILED']];
+        if ($finalIntent === 'CANCELLED') {
+            app(Intents::class)->reconcile($this->customer, $this->intent);
+            $expected[] = ['CANCELLED', 'FAILED'];
+        }
+        $this->state['status'] = $finalIntent;
+        $first = $this->postDelivery($this->body('outcome', ['name' => $eventName]));
         $second = $this->postDelivery($this->body('update', ['name' => 'payment_intent.updated']));
         $observed = [];
-        Event::listen(PaymentObserved::class, function (PaymentObserved $event) use (&$observed): void {
+        Event::listen(PaymentObserved::class, function (PaymentObserved $event) use (&$observed, $finalIntent): void {
             if ($event->resourceType === 'airwallex_payment_intents') {
-                $observed[] = $event->payload['payment_attempt_status'];
+                self::assertSame($finalIntent, app(Intents::class)->reconcile($this->customer, $this->intent)->status);
+                $observed[] = [$event->payload['status'], $event->payload['payment_attempt_status']];
             }
         });
 
         self::assertSame(0, Artisan::call('airwallex:payments-recover', ['--sweep' => true]), Artisan::output());
         self::assertSame('FAILED', $this->intent->fresh()->snapshot['latest_payment_attempt']['status']);
+        self::assertSame($finalIntent, $this->intent->fresh()->status);
         $this->work('payment-receipts');
         $this->work('payment-events');
         self::assertSame('processed', $first->fresh()->status);
         self::assertSame('processed', $second->fresh()->status);
-        self::assertEqualsCanonicalizing(['RECEIVED', 'FAILED'], $observed);
+        self::assertEqualsCanonicalizing($expected, $observed);
+        foreach (array_slice($http->requests, 1) as $request) {
+            self::assertSame('GET', $request->getMethod());
+        }
+    }
+
+    public static function sameVersionOutcomes(): array
+    {
+        return [
+            'refusal' => ['REQUIRES_PAYMENT_METHOD', 'payment_intent.payment_failed'],
+            'cancellation after refusal' => ['CANCELLED', 'payment_intent.cancelled'],
+        ];
     }
 
     public function test_optional_fair_sweeps_advance_each_account_family_or_report_missing_foundation(): void
