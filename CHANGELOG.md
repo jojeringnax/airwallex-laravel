@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.6.6
+
+Fix [#200](https://github.com/jojeringnax/airwallex-laravel/issues/200). When Airwallex cancels a PaymentIntent in the same second as a refused Attempt, the package can now record `CANCELLED` and finish recovery. The [cancellation checks](docs/payments.md#cancellation-at-an-unchanged-intent-timestamp) require explicit zero capture and consistent evidence from the same latest Attempt.
+
+Follow the [upgrade from v0.6.5](UPGRADING.md#upgrading-from-065) to recover existing rows. The SDK requirement, schema, configuration and API version are unchanged.
+
 ## 0.6.5
 
 Recover a refused payment when Airwallex reports the same Attempt as `RECEIVED` and then `FAILED` at unchanged Intent and Attempt timestamps. The [same rule](docs/payments.md#payment-attempts-and-saved-card-authentication) covers `CANCELLED` and `EXPIRED`. The Intent stays unpaid and the application can observe the outcome without retrying the charge. [#198](https://github.com/jojeringnax/airwallex-laravel/issues/198)

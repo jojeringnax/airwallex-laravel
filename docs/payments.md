@@ -78,6 +78,20 @@ The [released SDK](compatibility.md) owns HTTP, API request validation, signatur
 
 Installed application recipes, cumulative cash/refund accounting and exact archive evidence are described in [Payments qualification](payments-qualification.md).
 
+### Cancellation at an unchanged Intent timestamp
+
+Airwallex can cancel an Intent in the same second that an Attempt fails. For example, a canonical read can show `CANCELLED` while the latest Attempt still shows `FAILED`. The Intent stays unpaid. A later read at that timestamp cannot reopen it.
+
+Both observations must show explicit zero capture and identify the same latest Attempt. Its update time must be present in both and stay the same or move forward. The package accepts these combinations at an unchanged Intent timestamp.
+
+| Retained Intent | Retained Attempt | Attempt when the Intent becomes `CANCELLED` |
+| --- | --- | --- |
+| `REQUIRES_PAYMENT_METHOD` | `FAILED`, `EXPIRED` or `CANCELLED` | Same status |
+| `REQUIRES_PAYMENT_METHOD` | `RECEIVED` | `RECEIVED` or `CANCELLED` |
+| `REQUIRES_CUSTOMER_ACTION` | `AUTHENTICATION_REDIRECTED` | `AUTHENTICATION_REDIRECTED` or `CANCELLED` |
+| `REQUIRES_CAPTURE` | `AUTHORIZED` | `AUTHORIZED` or `CANCELLED` |
+
+If the Intent closes first, the same `RECEIVED`, `AUTHENTICATION_REDIRECTED` or `AUTHORIZED` Attempt can still advance to `CANCELLED` at that timestamp. Repeating an unchanged read reuses the [observation](payments-webhooks.md). [Provider evidence](provider-contracts.md#payment-attempts-and-saved-card-authentication) distinguishes the reported sequence from the other cases.
 
 ## Payment attempts and saved-card authentication
 
