@@ -553,14 +553,17 @@ class PaymentsWebhookTest extends TestCase
         self::assertSame(1, Artisan::call('airwallex:payments-recover', ['--family' => 'receipt', '--id' => $receipt->id, '--replay' => true]));
     }
 
-    #[DataProvider('sameVersionOutcomes')]
-    public function test_sweep_recovers_a_same_version_outcome_and_delivers_it_once_across_receipts(
+    #[DataProvider('attemptOutcomes')]
+    public function test_sweep_recovers_an_outcome_and_delivers_it_once_across_receipts(
         string $finalIntent,
         string $eventName,
+        bool $newerIntent = false,
     ): void {
         $http = $this->transport();
-        $this->state['latest_payment_attempt'] = ['id' => 'attempt', 'status' => 'RECEIVED', 'updated_at' => $this->state['updated_at']];
+        $attemptTime = $newerIntent ? '2026-11-11T08:00:01Z' : $this->state['updated_at'];
+        $this->state['latest_payment_attempt'] = ['id' => 'attempt', 'status' => 'RECEIVED', 'updated_at' => $attemptTime];
         app(Intents::class)->reconcile($this->customer, $this->intent);
+        $this->state['updated_at'] = $attemptTime;
         $this->state['latest_payment_attempt']['status'] = 'FAILED';
         $expected = [['REQUIRES_PAYMENT_METHOD', 'RECEIVED'], ['REQUIRES_PAYMENT_METHOD', 'FAILED']];
         if ($finalIntent === 'CANCELLED') {
@@ -591,10 +594,11 @@ class PaymentsWebhookTest extends TestCase
         }
     }
 
-    public static function sameVersionOutcomes(): array
+    public static function attemptOutcomes(): array
     {
         return [
             'refusal' => ['REQUIRES_PAYMENT_METHOD', 'payment_intent.payment_failed'],
+            'refusal under newer Intent' => ['REQUIRES_PAYMENT_METHOD', 'payment_intent.payment_failed', true],
             'cancellation after refusal' => ['CANCELLED', 'payment_intent.cancelled'],
         ];
     }

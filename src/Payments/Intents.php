@@ -704,7 +704,12 @@ class Intents
                 throw new EvidenceException('Equal-version Payments observations contain contradictory financial evidence.');
             }
             if ($previousAttemptId !== null && ($attemptId === null || $attemptId === $previousAttemptId)) {
+                // The Intent can catch up to a RECEIVED Attempt without the Attempt timestamp changing.
+                $newerIntentReceived = $versionOrder > 0 && $attemptOrder === 0 && $previousStatus === 'RECEIVED';
                 $attemptAdvanced = $sameVersionCapture
+                    || ($newerIntentReceived && isset(self::CAPTURE_ATTEMPT_ORDER[$attemptStatus]))
+                    || ($newerIntentReceived && in_array($attemptStatus, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true)
+                        && $captured !== null && $captured === $current->captured_amount && Amount::units($captured, $current->currency) === '0')
                     || ($sameVersionCancellation && $attemptStatusChanged)
                     || ($sameVersionReceived && $attemptOrder === 0 && in_array($attemptStatus, self::UNSUCCESSFUL_ATTEMPT_STATUSES, true))
                     || ($attemptOrder === 0 && isset(self::CAPTURE_ATTEMPT_ORDER[$previousStatus], self::CAPTURE_ATTEMPT_ORDER[$attemptStatus])
