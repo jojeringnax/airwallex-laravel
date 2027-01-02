@@ -1,5 +1,16 @@
 # Installation and upgrades
 
+## Upgrading from 0.6.6
+
+Update the application lock and restart long-running queue workers after deployment. No migration, configuration change or SDK upgrade is required.
+
+```sh
+composer require "jojeringnax/airwallex-laravel:^0.6.7" --with-all-dependencies
+composer audit --locked
+```
+
+If `Payments attempt status contradicts the retained version.` blocked an [Attempt whose timestamp stayed unchanged](docs/payments.md#payment-attempts-and-saved-card-authentication), let the next scheduled [Payments sweep](docs/payments-webhooks.md) run with the receipt and event workers active. To refresh one payment immediately, run `php artisan airwallex:payments-recover --family=intent --id=LOCAL_INTENT_ID` with the original local Intent ID. Recovery reads the existing payment without submitting another charge.
+
 ## Upgrading from 0.6.5
 
 Update the application lock and restart long-running queue workers after deployment. No migration, configuration change or SDK upgrade is required for this fix.
