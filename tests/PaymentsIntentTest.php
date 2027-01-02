@@ -733,8 +733,8 @@ class PaymentsIntentTest extends TestCase
         self::assertTrue($this->payments->continueIntent($intent)->paid());
     }
 
-    #[DataProvider('sameVersionUnsuccessfulAttempts')]
-    public function test_same_version_unsuccessful_attempt_requires_unchanged_unpaid_evidence(
+    #[DataProvider('unsuccessfulAttemptEvidence')]
+    public function test_unsuccessful_attempt_at_an_unchanged_attempt_timestamp_requires_zero_capture(
         string $status,
         bool $accepted,
         array $retained = [],
@@ -768,9 +768,24 @@ class PaymentsIntentTest extends TestCase
         self::assertSame(1, $this->writes());
     }
 
-    public static function sameVersionUnsuccessfulAttempts(): array
+    public static function unsuccessfulAttemptEvidence(): array
     {
+        $later = '2026-11-11T12:00:02.123456789Z';
+        $received = ['latest_payment_attempt' => ['updated_at' => $later]];
+        $newer = ['updated_at' => $later];
+
         return [
+            'refused under newer Intent' => ['FAILED', true, $received, $newer],
+            'cancelled under newer Intent' => ['CANCELLED', true, $received, $newer],
+            'expired under newer Intent' => ['EXPIRED', true, $received, $newer],
+            'newer Intent missing capture' => ['FAILED', false, $received, $newer + ['captured_amount' => null]],
+            'newer Intent positive capture' => ['FAILED', false, $received, $newer + ['captured_amount' => '1.00']],
+            'newer Intent missing prior capture' => ['FAILED', false, $received + ['captured_amount' => null], $newer],
+            'newer Intent previously captured' => ['FAILED', false, $received + ['captured_amount' => '1.00'], $newer],
+            'newer Intent unchanged positive capture' => ['FAILED', false, $received + ['captured_amount' => '1.00'], $newer + ['captured_amount' => '1.00']],
+            'newer Intent older Attempt' => ['FAILED', false, $received, $newer + ['latest_payment_attempt' => ['updated_at' => '2026-11-11T12:00:00Z']]],
+            'newer Intent changed refusal' => ['EXPIRED', false, ['latest_payment_attempt' => ['status' => 'FAILED']], $newer],
+            'newer Intent unknown outcome' => ['UNKNOWN', false, $received, $newer],
             'refused' => ['FAILED', true],
             'cancelled' => ['CANCELLED', true],
             'expired' => ['EXPIRED', true],
@@ -884,6 +899,35 @@ class PaymentsIntentTest extends TestCase
         self::assertSame(1, $this->writes());
     }
 
+    public function test_newer_intent_can_finish_attempt_cancellation_without_reopening_or_capturing(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'RECEIVED', 'updated_at' => $this->state['updated_at']];
+        $this->payments->reconcileIntent($intent);
+        $this->state['status'] = 'CANCELLED';
+        $closed = $this->payments->reconcileIntent($intent);
+
+        foreach ([['SUCCEEDED', 'PAID', '10.00'], ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00'], ['CANCELLED', 'AUTHORIZED', '0.00']] as [$status, $attempt, $captured]) {
+            $this->advance(['status' => $status, 'captured_amount' => $captured]);
+            $this->state['latest_payment_attempt']['status'] = $attempt;
+            try {
+                $this->payments->reconcileIntent($intent);
+                self::fail('A newer Intent reopened or advanced a cancelled payment.');
+            } catch (EvidenceException) {
+                self::assertSame($closed->revision, $intent->fresh()->revision);
+            }
+        }
+
+        $this->advance(['status' => 'CANCELLED', 'captured_amount' => '0.00']);
+        $this->state['latest_payment_attempt']['status'] = 'CANCELLED';
+        $result = $this->payments->reconcileIntent($intent);
+        self::assertSame('CANCELLED', $result->status);
+        self::assertSame('CANCELLED', $result->snapshot['latest_payment_attempt']['status']);
+        self::assertFalse($result->paid());
+        self::assertCount(4, Observation::all());
+        self::assertSame(1, $this->writes());
+    }
+
     public function test_cancel_intent_confirms_a_same_version_cancellation_after_refusal_without_replay(): void
     {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
@@ -959,6 +1003,39 @@ class PaymentsIntentTest extends TestCase
             'attempt failed' => ['attempt-original', 'FAILED', '10.00', false],
             'older paid attempt evidence' => ['attempt-original', 'PAID', '10.00', false, true],
             'older capture requested evidence' => ['attempt-original', 'CAPTURE_REQUESTED', '10.00', false, true],
+        ];
+    }
+
+    #[DataProvider('newerIntentCaptureEvidence')]
+    public function test_newer_intent_reports_its_own_capture_when_the_attempt_timestamp_is_unchanged(
+        string $attemptStatus,
+        string $intentStatus,
+        ?string $captured,
+        bool $paid,
+    ): void {
+        $this->afterWrite = function (Operation $operation, array &$state): void {
+            $state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'RECEIVED', 'updated_at' => '2026-11-11T12:00:02.123456789Z'];
+        };
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->advance(['status' => $intentStatus, 'captured_amount' => $captured]);
+        $this->state['latest_payment_attempt']['status'] = $attemptStatus;
+
+        $this->payments->reconcileIntent($intent);
+        $result = $this->payments->reconcileIntent($intent);
+        self::assertSame($paid, $result->paid());
+        self::assertSame($captured, $result->captured_amount);
+        self::assertSame($this->state['latest_payment_attempt'], $result->snapshot['latest_payment_attempt']);
+        self::assertCount(2, Observation::all());
+        self::assertSame(1, $this->writes());
+    }
+
+    public static function newerIntentCaptureEvidence(): array
+    {
+        return [
+            'uncaptured authorization' => ['AUTHORIZED', 'REQUIRES_CAPTURE', '0.00', false],
+            'partial capture' => ['CAPTURE_REQUESTED', 'SUCCEEDED', '4.00', true],
+            'full capture' => ['SETTLED', 'SUCCEEDED', '10.00', true],
+            'missing capture proof' => ['PAID', 'SUCCEEDED', null, false],
         ];
     }
 

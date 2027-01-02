@@ -102,6 +102,13 @@ $historical = $payments->paymentAttempt($ownedIntent, $knownAttemptId);
 
 `paymentAttempt(Intent $intent, ?string $attemptId = null): ?PaymentAttempt` verifies the latest Intent under its original Customer and configured merchant account. It reads the attempt separately and verifies its original Intent ID and any returned currency/context. An omitted attempt reference retains the last confirmed ID if available and returns null otherwise. A supplied attempt ID requires that same canonical ownership proof, including for historical attempts. In `REQUIRES_PAYMENT_METHOD`, null indicates the provider supplied no latest attempt. A returned `FAILED` Attempt identifies a prior failure. Check the Intent status before offering another payment method.
 
+When the Intent's `updated_at` advances but the same latest Attempt's `updated_at` stays unchanged, the package accepts two kinds of progress from `RECEIVED`.
+
+- For `FAILED`, `CANCELLED` or `EXPIRED`, both Intent reads must show explicit zero capture.
+- For `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` or `PAID`, the package records the newer Intent's captured amount, including a partial capture. A missing amount stays unknown. Only a `SUCCEEDED` Intent with a positive captured amount satisfies `Intent::paid()`.
+
+This rule cannot reopen a cancelled Intent or advance it to capture. The Attempt can still finish cancelling while the Intent stays cancelled with zero capture. An older Attempt timestamp still blocks a status change. [Report #202](https://github.com/jojeringnax/airwallex-laravel/issues/202) describes a refusal where the Intent timestamp caught up to the Attempt timestamp one second later.
+
 While the Intent stays in `REQUIRES_PAYMENT_METHOD` with explicit zero capture, the same latest Attempt can advance from `RECEIVED` to `FAILED`, `CANCELLED` or `EXPIRED` even if neither timestamp changes. Both reads must include the Attempt timestamp. If the Intent closes, the [cancellation checks](#cancellation-at-an-unchanged-intent-timestamp) apply. A return to `RECEIVED` or a switch between these terminal statuses at that timestamp still fails the evidence check. [Provider evidence](provider-contracts.md#payment-attempts-and-saved-card-authentication)
 
 The readonly result exposes `id`, `paymentIntentId`, provider `status`, general `failureCode`, specific `declineCode`, `issuerCode` and `reason` when available. It also exposes optional `cardBrand`, `consentId`, `methodId` and exact `capturedAmount` in the original Intent currency. Failure descriptions are provider text for an authorized operator. Display an application-selected message to the shopper. Make retry decisions using the original Intent state, command state and error codes.
