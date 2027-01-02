@@ -107,7 +107,7 @@ When the Intent's `updated_at` advances but the same latest Attempt's `updated_a
 - For `FAILED`, `CANCELLED` or `EXPIRED`, both Intent reads must show explicit zero capture.
 - For `AUTHORIZED`, `CAPTURE_REQUESTED`, `SETTLED` or `PAID`, the package records the newer Intent's captured amount, including a partial capture. A missing amount stays unknown. Only a `SUCCEEDED` Intent with a positive captured amount satisfies `Intent::paid()`.
 
-An older Attempt timestamp still blocks a status change. [Report #202](https://github.com/jojeringnax/airwallex-laravel/issues/202) describes a refusal where the Intent timestamp caught up to the Attempt timestamp one second later.
+This rule cannot reopen a cancelled Intent or advance it to capture. The Attempt can still finish cancelling while the Intent stays cancelled with zero capture. An older Attempt timestamp still blocks a status change. [Report #202](https://github.com/jojeringnax/airwallex-laravel/issues/202) describes a refusal where the Intent timestamp caught up to the Attempt timestamp one second later.
 
 While the Intent stays in `REQUIRES_PAYMENT_METHOD` with explicit zero capture, the same latest Attempt can advance from `RECEIVED` to `FAILED`, `CANCELLED` or `EXPIRED` even if neither timestamp changes. Both reads must include the Attempt timestamp. If the Intent closes, the [cancellation checks](#cancellation-at-an-unchanged-intent-timestamp) apply. A return to `RECEIVED` or a switch between these terminal statuses at that timestamp still fails the evidence check. [Provider evidence](provider-contracts.md#payment-attempts-and-saved-card-authentication)
 

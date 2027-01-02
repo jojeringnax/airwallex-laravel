@@ -899,6 +899,35 @@ class PaymentsIntentTest extends TestCase
         self::assertSame(1, $this->writes());
     }
 
+    public function test_newer_intent_can_finish_attempt_cancellation_without_reopening_or_capturing(): void
+    {
+        $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
+        $this->state['latest_payment_attempt'] = ['id' => 'attempt-original', 'status' => 'RECEIVED', 'updated_at' => $this->state['updated_at']];
+        $this->payments->reconcileIntent($intent);
+        $this->state['status'] = 'CANCELLED';
+        $closed = $this->payments->reconcileIntent($intent);
+
+        foreach ([['SUCCEEDED', 'PAID', '10.00'], ['REQUIRES_PAYMENT_METHOD', 'FAILED', '0.00'], ['CANCELLED', 'AUTHORIZED', '0.00']] as [$status, $attempt, $captured]) {
+            $this->advance(['status' => $status, 'captured_amount' => $captured]);
+            $this->state['latest_payment_attempt']['status'] = $attempt;
+            try {
+                $this->payments->reconcileIntent($intent);
+                self::fail('A newer Intent reopened or advanced a cancelled payment.');
+            } catch (EvidenceException) {
+                self::assertSame($closed->revision, $intent->fresh()->revision);
+            }
+        }
+
+        $this->advance(['status' => 'CANCELLED', 'captured_amount' => '0.00']);
+        $this->state['latest_payment_attempt']['status'] = 'CANCELLED';
+        $result = $this->payments->reconcileIntent($intent);
+        self::assertSame('CANCELLED', $result->status);
+        self::assertSame('CANCELLED', $result->snapshot['latest_payment_attempt']['status']);
+        self::assertFalse($result->paid());
+        self::assertCount(4, Observation::all());
+        self::assertSame(1, $this->writes());
+    }
+
     public function test_cancel_intent_confirms_a_same_version_cancellation_after_refusal_without_replay(): void
     {
         $intent = $this->payments->createIntent('create', 'order', '10', 'USD');
